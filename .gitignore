@@ -1,0 +1,13 @@
+bin/
+obj/
+.vs/
+.idea/
+*.user
+*.suo
+BenchmarkDotNet.Artifacts/
+TestResults/
+*.trx
+*.nupkg
+*.snupkg
+artifacts/
+publish/

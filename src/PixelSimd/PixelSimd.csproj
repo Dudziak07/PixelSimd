@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFrameworks>net8.0;net9.0;net10.0;net11.0</TargetFrameworks>
+    <IsPackable>true</IsPackable>
+    <PackageId>PixelSimd</PackageId>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <Description>Zero-allocation, SIMD-accelerated (AVX-512/AVX2/Vector128) pure .NET image processing library for .NET 8-11.</Description>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="..\..\README.md" Pack="true" PackagePath="\" />
+  </ItemGroup>
+
+</Project>

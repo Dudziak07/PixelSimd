@@ -1,0 +1,121 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  security:
+    name: Security & Secret Scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Run Gitleaks
+        uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  test-matrix:
+    name: Test Matrix (${{ matrix.os }} / ${{ matrix.target.tfm }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ ubuntu-latest, windows-latest ]
+        target:
+          - tfm: net8.0
+            sdk: "8.0.x"
+          - tfm: net9.0
+            sdk: "9.0.x"
+          - tfm: net10.0
+            sdk: "10.0.x"
+          - tfm: net11.0
+            sdk: "11.0.x"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup .NET SDK
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: ${{ matrix.target.sdk }}
+
+      - name: Cache NuGet packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.nuget/packages
+          key: ${{ runner.os }}-nuget-${{ hashFiles('**/*.csproj', 'Directory.Build.props') }}
+          restore-keys: |
+            ${{ runner.os }}-nuget-
+
+      - name: Restore test project
+        run: dotnet restore tests/PixelSimd.Tests/PixelSimd.Tests.csproj
+
+      - name: Run unit tests (${{ matrix.target.tfm }})
+        run: >-
+          dotnet test tests/PixelSimd.Tests/PixelSimd.Tests.csproj
+          --configuration Release
+          --framework ${{ matrix.target.tfm }}
+          --no-restore
+          --verbosity normal
+
+  pack:
+    name: Build & Pack NuGet
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup .NET SDK
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: "11.0.x"
+
+      - name: Cache NuGet packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.nuget/packages
+          key: ${{ runner.os }}-nuget-${{ hashFiles('**/*.csproj', 'Directory.Build.props') }}
+          restore-keys: |
+            ${{ runner.os }}-nuget-
+
+      - name: Restore solution
+        run: dotnet restore PixelSimd.sln
+
+      - name: Scan NuGet dependencies for vulnerabilities
+        run: dotnet list PixelSimd.sln package --vulnerable --include-transitive
+
+      - name: Build solution
+        run: dotnet build PixelSimd.sln --configuration Release --no-restore
+
+      - name: Pack NuGet package
+        run: dotnet pack src/PixelSimd/PixelSimd.csproj --configuration Release --no-build --output ./artifacts/nuget
+
+      - name: Upload NuGet artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pixelsimd-nuget
+          path: ./artifacts/nuget/*
+          retention-days: 7

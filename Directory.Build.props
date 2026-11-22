@@ -1,0 +1,22 @@
+<Project>
+  <PropertyGroup>
+    <Authors>Filip Dudziec</Authors>
+    <Company>Dudziak07</Company>
+    <Product>PixelSimd</Product>
+    <Copyright>Copyright (c) 2026 Filip Dudziec</Copyright>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <RepositoryUrl>https://github.com/Dudziak07/PixelSimd</RepositoryUrl>
+    <PackageProjectUrl>https://github.com/Dudziak07/PixelSimd</PackageProjectUrl>
+    <RepositoryType>git</RepositoryType>
+    <Version>0.1.0</Version>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Deterministic>true</Deterministic>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <IncludeSymbols>true</IncludeSymbols>
+    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
+    <PackageTags>simd;avx512;avx2;image-processing;filters;zero-allocation;dotnet</PackageTags>
+    <ContinuousIntegrationBuild Condition="'$(GITHUB_ACTIONS)' == 'true'">true</ContinuousIntegrationBuild>
+  </PropertyGroup>
+</Project>
