@@ -5,6 +5,9 @@
     <IsPackable>true</IsPackable>
     <PackageId>PixelSimd</PackageId>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <IsTrimmable>true</IsTrimmable>
+    <IsAotCompatible>true</IsAotCompatible>
     <Description>Zero-allocation, SIMD-accelerated (AVX-512/AVX2/Vector128) pure .NET image processing library for .NET 8-11.</Description>
     <PackageReadmeFile>README.md</PackageReadmeFile>
   </PropertyGroup>
