@@ -207,6 +207,49 @@ internal static class ConvolutionSimdHelper
     public static void ApplySeparableGaussianBlur(ImageBuffer imageBuffer, ReadOnlySpan<float> kernel1D) =>
         ApplySeparableGaussianBlur(imageBuffer, kernel1D.ToArray());
 
+    public static void ApplyUnsharpMask(ImageBuffer imageBuffer, float[] kernel1D, float amount, int threshold)
+    {
+        ArgumentNullException.ThrowIfNull(imageBuffer);
+        ArgumentNullException.ThrowIfNull(kernel1D);
+
+        if (amount == 0.0f)
+            return;
+
+        int width = imageBuffer.Width;
+        int height = imageBuffer.Height;
+        int kernelSize = kernel1D.Length;
+        int radius = kernelSize / 2;
+        var pixels = imageBuffer.Pixels;
+
+        if (width < kernelSize || height < kernelSize || pixels.Length < width * height || radius == 0)
+            return;
+
+        var (bandCount, seams) = PrepareBands(pixels, width, height, radius,
+            out int interiorStart, out int interiorRows, out int rowsPerBand, out int remainderRows);
+        if (bandCount == 0)
+            return;
+
+        try
+        {
+            if (bandCount == 1)
+            {
+                ProcessUnsharpBand(pixels, null, width, kernelSize, radius, kernel1D, amount, threshold, 0, 1, interiorStart, interiorStart + interiorRows);
+            }
+            else
+            {
+                Parallel.For(0, bandCount, bandIndex =>
+                {
+                    GetBandBounds(bandIndex, interiorStart, rowsPerBand, remainderRows, out int y0, out int y1);
+                    ProcessUnsharpBand(pixels, seams, width, kernelSize, radius, kernel1D, amount, threshold, bandIndex, bandCount, y0, y1);
+                });
+            }
+        }
+        finally
+        {
+            ReturnSeams(seams);
+        }
+    }
+
     private static void Process3x3Band(
         PixelData[] pixels,
         PixelData[][]? seams,
@@ -829,6 +872,329 @@ internal static class ConvolutionSimdHelper
         {
             if (rentedOffsets is not null)
                 ArrayPool<int>.Shared.Return(rentedOffsets);
+        }
+    }
+
+    private static void ProcessUnsharpBand(
+        PixelData[] pixels,
+        PixelData[][]? seams,
+        int width,
+        int kernelSize,
+        int radius,
+        float[] kernel1D,
+        float amount,
+        int threshold,
+        int bandIndex,
+        int bandCount,
+        int y0,
+        int y1)
+    {
+        const int MaxStripWidth = 1024;
+        int rowFloats = width * 4;
+
+        if (kernelSize * rowFloats <= 65_536)
+        {
+            int rowStride = (rowFloats & 255) == 0 ? rowFloats + 16 : rowFloats;
+            float[] ring = ArrayPool<float>.Shared.Rent(kernelSize * rowStride);
+            try
+            {
+                for (int i = 0; i < kernelSize - 1; i++)
+                {
+                    int srcY = y0 - radius + i;
+                    var srcRow = GetSourceRow(pixels, seams, width, radius, bandIndex, bandCount, y0, y1, srcY);
+                    HorizontalGaussianRow(srcRow, ring.AsSpan(i * rowStride, rowFloats), width, radius, kernel1D);
+                }
+
+                int nextSlot = kernelSize - 1;
+                int centerSlot = radius;
+
+                for (int y = y0; y < y1; y++)
+                {
+                    var srcRow = GetSourceRow(pixels, seams, width, radius, bandIndex, bandCount, y0, y1, y + radius);
+                    HorizontalGaussianRow(srcRow, ring.AsSpan(nextSlot * rowStride, rowFloats), width, radius, kernel1D);
+
+                    VerticalUnsharpRow(
+                        ring,
+                        rowStride,
+                        kernelSize,
+                        centerSlot,
+                        radius,
+                        kernel1D,
+                        amount,
+                        threshold,
+                        pixels.AsSpan(y * width, width),
+                        width);
+
+                    nextSlot++;
+                    if (nextSlot == kernelSize)
+                        nextSlot = 0;
+
+                    centerSlot++;
+                    if (centerSlot == kernelSize)
+                        centerSlot = 0;
+                }
+            }
+            finally
+            {
+                ArrayPool<float>.Shared.Return(ring);
+            }
+
+            return;
+        }
+
+        int maxTempLen = MaxStripWidth + 2 * radius;
+        int maxRowFloats = maxTempLen * 4;
+        int maxRowStride = maxRowFloats + 16;
+        int bandRows = y1 - y0;
+        int haloLen = bandRows * radius;
+
+        float[] tiledRing = ArrayPool<float>.Shared.Rent(kernelSize * maxRowStride);
+        PixelData[] tempRowArr = ArrayPool<PixelData>.Shared.Rent(maxTempLen);
+        PixelData[] curLeftHaloArr = ArrayPool<PixelData>.Shared.Rent(haloLen);
+        PixelData[] nextLeftHaloArr = ArrayPool<PixelData>.Shared.Rent(haloLen);
+        try
+        {
+            for (int xStart = radius; xStart < width - radius; xStart += MaxStripWidth)
+            {
+                int xEnd = Math.Min(xStart + MaxStripWidth, width - radius);
+                int stripLen = xEnd - xStart;
+                int tempLen = stripLen + 2 * radius;
+                int stripRowFloats = tempLen * 4;
+                int stripRowStride = (stripRowFloats & 255) == 0 ? stripRowFloats + 16 : stripRowFloats;
+                bool hasLeftHalo = xStart > radius;
+                bool hasNextStrip = xEnd < width - radius;
+
+                Span<PixelData> tempRow = tempRowArr.AsSpan(0, tempLen);
+                Span<PixelData> curLeftHalo = curLeftHaloArr.AsSpan(0, haloLen);
+                Span<PixelData> nextLeftHalo = nextLeftHaloArr.AsSpan(0, haloLen);
+
+                for (int i = 0; i < kernelSize - 1; i++)
+                {
+                    int srcY = y0 - radius + i;
+                    var srcRow = GetSourceRow(pixels, seams, width, radius, bandIndex, bandCount, y0, y1, srcY);
+                    FillStripTempRow(srcRow, srcY, y0, y1, xStart, stripLen, radius, hasLeftHalo, curLeftHalo, tempRow);
+                    HorizontalGaussianRow(tempRow, tiledRing.AsSpan(i * stripRowStride, stripRowFloats), tempLen, radius, kernel1D);
+                }
+
+                int nextSlot = kernelSize - 1;
+                int centerSlot = radius;
+
+                for (int y = y0; y < y1; y++)
+                {
+                    int srcY = y + radius;
+                    var srcRow = GetSourceRow(pixels, seams, width, radius, bandIndex, bandCount, y0, y1, srcY);
+                    FillStripTempRow(srcRow, srcY, y0, y1, xStart, stripLen, radius, hasLeftHalo, curLeftHalo, tempRow);
+                    HorizontalGaussianRow(tempRow, tiledRing.AsSpan(nextSlot * stripRowStride, stripRowFloats), tempLen, radius, kernel1D);
+
+                    if (hasNextStrip)
+                    {
+                        pixels.AsSpan(y * width + xEnd - radius, radius)
+                            .CopyTo(nextLeftHalo.Slice((y - y0) * radius, radius));
+                    }
+
+                    VerticalUnsharpRow(
+                        tiledRing,
+                        stripRowStride,
+                        kernelSize,
+                        centerSlot,
+                        radius,
+                        kernel1D,
+                        amount,
+                        threshold,
+                        pixels.AsSpan(y * width + xStart - radius, tempLen),
+                        tempLen);
+
+                    nextSlot++;
+                    if (nextSlot == kernelSize)
+                        nextSlot = 0;
+
+                    centerSlot++;
+                    if (centerSlot == kernelSize)
+                        centerSlot = 0;
+                }
+
+                (curLeftHaloArr, nextLeftHaloArr) = (nextLeftHaloArr, curLeftHaloArr);
+            }
+        }
+        finally
+        {
+            ArrayPool<float>.Shared.Return(tiledRing);
+            ArrayPool<PixelData>.Shared.Return(tempRowArr);
+            ArrayPool<PixelData>.Shared.Return(curLeftHaloArr);
+            ArrayPool<PixelData>.Shared.Return(nextLeftHaloArr);
+        }
+    }
+
+    private static void VerticalUnsharpRow(
+        float[] ring,
+        int rowStride,
+        int kernelSize,
+        int centerSlot,
+        int radius,
+        float[] kernel1D,
+        float amount,
+        int threshold,
+        Span<PixelData> rowPixels,
+        int width)
+    {
+        const int MaxStackRadius = 128;
+
+        Span<byte> dstBytes = MemoryMarshal.AsBytes(rowPixels);
+        ref byte dstRef = ref MemoryMarshal.GetReference(dstBytes);
+        ref float ringBase = ref MemoryMarshal.GetArrayDataReference(ring);
+        ref float kRef = ref MemoryMarshal.GetArrayDataReference(kernel1D);
+        int centerRowOffset = centerSlot * rowStride;
+        float centerWeight = Unsafe.Add(ref kRef, radius);
+
+        int[]? pooledOffsets = radius > MaxStackRadius ? ArrayPool<int>.Shared.Rent(radius * 2) : null;
+        try
+        {
+            Span<int> upOffsets = pooledOffsets is not null ? pooledOffsets.AsSpan(0, radius) : stackalloc int[radius];
+            Span<int> dnOffsets = pooledOffsets is not null ? pooledOffsets.AsSpan(radius, radius) : stackalloc int[radius];
+            ref int upRef = ref MemoryMarshal.GetReference(upOffsets);
+            ref int dnRef = ref MemoryMarshal.GetReference(dnOffsets);
+
+            for (int k = 1; k <= radius; k++)
+            {
+                int upSlot = centerSlot - k;
+                if (upSlot < 0) upSlot += kernelSize;
+                int dnSlot = centerSlot + k;
+                if (dnSlot >= kernelSize) dnSlot -= kernelSize;
+                Unsafe.Add(ref upRef, k - 1) = upSlot * rowStride;
+                Unsafe.Add(ref dnRef, k - 1) = dnSlot * rowStride;
+            }
+
+            int x = radius;
+            int end = width - radius;
+            bool hasThreshold = threshold > 0;
+            float thresholdF = threshold;
+
+            if (Avx512F.IsSupported && BitConverter.IsLittleEndian && end - x >= 4)
+            {
+                var cw = Vector512.Create(centerWeight);
+                var amountVec = Vector512.Create(amount);
+                var threshVec = Vector512.Create(thresholdF);
+                var minZero = Vector512.Create(0.0f);
+                var max255 = Vector512.Create(255.0f);
+                var rgbMask = Vector128.Create(0x00FFFFFFu).AsByte();
+                var aMask = Vector128.Create(0xFF000000u).AsByte();
+                int simdEnd = end - 4;
+
+                for (; x <= simdEnd; x += 4)
+                {
+                    int fOff = x * 4;
+                    Vector128<byte> origBytes = Vector128.LoadUnsafe(ref dstRef, (nuint)fOff);
+                    Vector512<float> orig = Vector512.ConvertToSingle(Avx512F.ConvertToVector512Int32(origBytes));
+                    Vector512<float> blurred = Vector512.LoadUnsafe(ref ringBase, (nuint)(centerRowOffset + fOff)) * cw;
+
+                    for (int k = 1; k <= radius; k++)
+                    {
+                        var wk = Vector512.Create(Unsafe.Add(ref kRef, radius + k));
+                        Vector512<float> top = Vector512.LoadUnsafe(ref ringBase, (nuint)(Unsafe.Add(ref upRef, k - 1) + fOff));
+                        Vector512<float> bot = Vector512.LoadUnsafe(ref ringBase, (nuint)(Unsafe.Add(ref dnRef, k - 1) + fOff));
+                        blurred = Avx512F.FusedMultiplyAdd(wk, top + bot, blurred);
+                    }
+
+                    Vector512<float> diff = orig - blurred;
+                    if (hasThreshold)
+                    {
+                        Vector512<float> mask = Vector512.GreaterThanOrEqual(Vector512.Abs(diff), threshVec);
+                        diff &= mask;
+                    }
+
+                    Vector512<float> outVec = Avx512F.FusedMultiplyAdd(amountVec, diff, orig);
+                    outVec = Vector512.Min(Vector512.Max(outVec, minZero), max255);
+                    Vector512<uint> ints = Avx512F.ConvertToVector512Int32WithTruncation(outVec).AsUInt32();
+                    Vector256<ushort> u16 = Vector512.Narrow(ints, ints).GetLower();
+                    Vector128<byte> packed = Vector256.Narrow(u16, u16).GetLower();
+                    ((packed & rgbMask) | (origBytes & aMask)).StoreUnsafe(ref dstRef, (nuint)fOff);
+                }
+            }
+
+            if (Avx2.IsSupported && Fma.IsSupported && BitConverter.IsLittleEndian && end - x >= 2)
+            {
+                var cw = Vector256.Create(centerWeight);
+                var amountVec = Vector256.Create(amount);
+                var threshVec = Vector256.Create(thresholdF);
+                var minZero = Vector256.Create(0.0f);
+                var max255 = Vector256.Create(255.0f);
+                int simdEnd = end - 2;
+
+                for (; x <= simdEnd; x += 2)
+                {
+                    int fOff = x * 4;
+                    ulong orig2Px = Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref dstRef, fOff));
+                    Vector256<float> orig = Vector256.ConvertToSingle(Avx2.ConvertToVector256Int32(Vector128.CreateScalarUnsafe(orig2Px).AsByte()));
+                    Vector256<float> blurred = Vector256.LoadUnsafe(ref ringBase, (nuint)(centerRowOffset + fOff)) * cw;
+
+                    for (int k = 1; k <= radius; k++)
+                    {
+                        var wk = Vector256.Create(Unsafe.Add(ref kRef, radius + k));
+                        Vector256<float> top = Vector256.LoadUnsafe(ref ringBase, (nuint)(Unsafe.Add(ref upRef, k - 1) + fOff));
+                        Vector256<float> bot = Vector256.LoadUnsafe(ref ringBase, (nuint)(Unsafe.Add(ref dnRef, k - 1) + fOff));
+                        blurred = Fma.MultiplyAdd(wk, top + bot, blurred);
+                    }
+
+                    Vector256<float> diff = orig - blurred;
+                    if (hasThreshold)
+                    {
+                        Vector256<float> mask = Vector256.GreaterThanOrEqual(Vector256.Abs(diff), threshVec);
+                        diff &= mask;
+                    }
+
+                    Vector256<float> outVec = Fma.MultiplyAdd(amountVec, diff, orig);
+                    outVec = Vector256.Min(Vector256.Max(outVec, minZero), max255);
+                    Vector256<uint> ints = Avx.ConvertToVector256Int32WithTruncation(outVec).AsUInt32();
+                    Vector128<ushort> u16 = Vector256.Narrow(ints, ints).GetLower();
+                    Vector128<byte> bytes = Vector128.Narrow(u16, u16);
+
+                    ulong packed2Px = bytes.AsUInt64().GetElement(0);
+                    ref ulong pxOut2 = ref Unsafe.As<byte, ulong>(ref Unsafe.Add(ref dstRef, fOff));
+                    pxOut2 = (packed2Px & 0x00FFFFFF_00FFFFFFul) | (orig2Px & 0xFF000000_FF000000ul);
+                }
+            }
+
+            for (; x < end; x++)
+            {
+                int fOff = x * 4;
+                float sumR = Unsafe.Add(ref ringBase, centerRowOffset + fOff) * centerWeight;
+                float sumG = Unsafe.Add(ref ringBase, centerRowOffset + fOff + 1) * centerWeight;
+                float sumB = Unsafe.Add(ref ringBase, centerRowOffset + fOff + 2) * centerWeight;
+
+                for (int k = 1; k <= radius; k++)
+                {
+                    float w = Unsafe.Add(ref kRef, radius + k);
+                    int uOff = Unsafe.Add(ref upRef, k - 1) + fOff;
+                    int dOff = Unsafe.Add(ref dnRef, k - 1) + fOff;
+                    sumR += (Unsafe.Add(ref ringBase, uOff) + Unsafe.Add(ref ringBase, dOff)) * w;
+                    sumG += (Unsafe.Add(ref ringBase, uOff + 1) + Unsafe.Add(ref ringBase, dOff + 1)) * w;
+                    sumB += (Unsafe.Add(ref ringBase, uOff + 2) + Unsafe.Add(ref ringBase, dOff + 2)) * w;
+                }
+
+                float origR = Unsafe.Add(ref dstRef, fOff);
+                float origG = Unsafe.Add(ref dstRef, fOff + 1);
+                float origB = Unsafe.Add(ref dstRef, fOff + 2);
+
+                float diffR = origR - sumR;
+                float diffG = origG - sumG;
+                float diffB = origB - sumB;
+
+                if (hasThreshold)
+                {
+                    if (Math.Abs(diffR) < thresholdF) diffR = 0.0f;
+                    if (Math.Abs(diffG) < thresholdF) diffG = 0.0f;
+                    if (Math.Abs(diffB) < thresholdF) diffB = 0.0f;
+                }
+
+                Unsafe.Add(ref dstRef, fOff) = (byte)Math.Clamp(origR + amount * diffR, 0.0f, 255.0f);
+                Unsafe.Add(ref dstRef, fOff + 1) = (byte)Math.Clamp(origG + amount * diffG, 0.0f, 255.0f);
+                Unsafe.Add(ref dstRef, fOff + 2) = (byte)Math.Clamp(origB + amount * diffB, 0.0f, 255.0f);
+            }
+        }
+        finally
+        {
+            if (pooledOffsets is not null)
+                ArrayPool<int>.Shared.Return(pooledOffsets);
         }
     }
 

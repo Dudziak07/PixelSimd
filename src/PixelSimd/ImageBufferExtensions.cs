@@ -269,6 +269,21 @@ public static class ImageBufferExtensions
     }
 
     /// <summary>
+    /// Applies a SIMD-accelerated unsharp mask filter to <paramref name="buffer"/> in place while preserving alpha.
+    /// </summary>
+    /// <param name="buffer">The image buffer to process.</param>
+    /// <param name="sigma">Gaussian standard deviation in [0.1, 10.0] (NaN maps to 1.4). Defaults to 1.4.</param>
+    /// <param name="amount">Sharpening strength multiplier in [0.0, 5.0] (NaN maps to 1.0). Defaults to 1.0.</param>
+    /// <param name="threshold">Minimum channel difference in [0, 255] required to apply sharpening. Defaults to 0.</param>
+    /// <returns>The same <see cref="ImageBuffer"/> instance for method chaining.</returns>
+    public static ImageBuffer UnsharpMask(this ImageBuffer buffer, double sigma = 1.4, double amount = 1.0, int threshold = 0)
+    {
+        ArgumentNullException.ThrowIfNull(buffer);
+        new UnsharpMaskFilter(sigma, amount, threshold).Apply(buffer);
+        return buffer;
+    }
+
+    /// <summary>
     /// Resizes <paramref name="buffer"/> to <paramref name="newWidth"/>, computing height with a 0.5 character aspect-ratio correction factor
     /// using <see cref="ResizeMode.NearestNeighbor"/>.
     /// </summary>
