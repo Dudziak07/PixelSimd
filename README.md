@@ -92,3 +92,26 @@ The BenchmarkDotNet suite lives in `benchmarks/PixelSimd.Benchmarks`:
 ```bash
 dotnet run -c Release --project benchmarks/PixelSimd.Benchmarks -- --filter *QuickBenchmarks*
 ```
+
+Measured on `AMD Ryzen AI 9 HX PRO 370` (12C/24T), Windows 11, `.NET 10.0.15` (`X64 RyuJIT x86-64-v4`, `AVX-512`), BenchmarkDotNet `v0.15.8` (8 iterations):
+
+| Filter / Operation | 1080p (`1920×1080`) | ~FPS (1080p) | 4K (`3840×2160`) | ~FPS (4K) |
+| --- | ---: | ---: | ---: | ---: |
+| `Negative` | 39.63 µs | 25,233 | 837.30 µs | 1,194 |
+| `ChannelR` | 38.59 µs | 25,911 | 855.75 µs | 1,169 |
+| `SwapRB` | 40.37 µs | 24,769 | 868.46 µs | 1,151 |
+| `BrightnessContrast` | 46.07 µs | 21,707 | 836.82 µs | 1,195 |
+| `Grayscale` | 66.05 µs | 15,141 | 736.44 µs | 1,358 |
+| `BinaryManual` | 79.75 µs | 12,539 | 845.59 µs | 1,183 |
+| `Sepia` | 151.92 µs | 6,583 | 867.32 µs | 1,153 |
+| `BinaryOtsu` | 587.94 µs | 1,701 | 1.957 ms | 511 |
+| `BoxBlur3x3` | 238.99 µs | 4,184 | 1.147 ms | 872 |
+| `Sharpen3x3` | 236.40 µs | 4,230 | 1.068 ms | 936 |
+| `EdgeDetection3x3` | 262.75 µs | 3,806 | 1.212 ms | 825 |
+| `SobelEdge3x3` | 617.38 µs | 1,620 | 2.322 ms | 431 |
+| `GaussianBlur5x5` | 952.73 µs | 1,050 | 3.863 ms | 259 |
+| `GaussianBlur15x15` | 2.644 ms | 378 | 9.192 ms | 109 |
+| `Fisheye` | 1.006 ms | 994 | 4.163 ms | 240 |
+| `ResizeTo320` | 32.77 µs | 30,513 | 34.62 µs | 28,886 |
+| `AsciiSimple` | 49.87 µs | 20,053 | 245.49 µs | 4,074 |
+| `AsciiFull` | 50.88 µs | 19,655 | 249.53 µs | 4,008 |
