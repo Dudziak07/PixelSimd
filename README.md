@@ -93,7 +93,7 @@ The BenchmarkDotNet suite lives in `benchmarks/PixelSimd.Benchmarks`:
 dotnet run -c Release --project benchmarks/PixelSimd.Benchmarks -- --filter *QuickBenchmarks*
 ```
 
-Measured on `AMD Ryzen AI 9 HX PRO 370` (12C/24T), Windows 11, `.NET 10.0.15` (`X64 RyuJIT x86-64-v4`, `AVX-512`), BenchmarkDotNet `v0.15.8` (8 iterations):
+Measured on `AMD Ryzen AI 9 HX PRO 370` (12C/24T), `96 GB DDR5-5600`, Windows 11, `.NET 10.0.15` (`X64 RyuJIT x86-64-v4`, `AVX-512`), BenchmarkDotNet `v0.15.8` (8 iterations):
 
 | Filter / Operation | 1080p (`1920×1080`) | ~FPS (1080p) | 4K (`3840×2160`) | ~FPS (4K) |
 | --- | ---: | ---: | ---: | ---: |
