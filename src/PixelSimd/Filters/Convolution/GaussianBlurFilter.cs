@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Runtime.CompilerServices;
 using PixelSimd.Internal;
 
@@ -10,9 +11,9 @@ public sealed class GaussianBlurFilter : ConvolutionFilterBase
 {
     private double _sigma = 1.4;
     private int _kernelSize = 5;
-    private double[,] _kernel;
+    private double[,]? _kernel;
     private float[] _kernel1D;
-    private double _factor;
+    private double? _factor;
 
     /// <summary>
     /// Gets or sets the Gaussian standard deviation, clamped to [0.1, 10.0] (NaN maps to 1.4). Defaults to 1.4.
@@ -32,7 +33,7 @@ public sealed class GaussianBlurFilter : ConvolutionFilterBase
     }
 
     /// <summary>
-    /// Gets or sets the odd convolution kernel size, clamped to [3, 15]. Even values are rounded up to the next odd integer. Defaults to 5.
+    /// Gets or sets the odd convolution kernel size, clamped to [3, 63]. Even values are rounded up to the next odd integer. Defaults to 5.
     /// </summary>
     public int KernelSize
     {
@@ -49,33 +50,42 @@ public sealed class GaussianBlurFilter : ConvolutionFilterBase
     }
 
     /// <inheritdoc />
-    protected override double[,] Kernel => _kernel;
+    protected override double[,] Kernel => _kernel ??= GenerateGaussianKernel(_kernelSize, _sigma);
 
     /// <inheritdoc />
-    protected override double Factor => _factor;
+    protected override double Factor => _factor ??= CalculateFactor(Kernel);
 
     /// <summary>
     /// Initializes a new <see cref="GaussianBlurFilter"/> with default kernel size (5) and sigma (1.4).
     /// </summary>
     public GaussianBlurFilter()
     {
-        _kernel = GenerateGaussianKernel(_kernelSize, _sigma);
-        _factor = CalculateFactor(_kernel);
         _kernel1D = GenerateGaussianKernel1D(_kernelSize, _sigma);
     }
 
     /// <summary>
     /// Initializes a new <see cref="GaussianBlurFilter"/> with the specified kernel size and sigma.
     /// </summary>
-    /// <param name="kernelSize">Odd kernel dimension in the range [3, 15] (even values are rounded up).</param>
+    /// <param name="kernelSize">Odd kernel dimension in the range [3, 63] (even values are rounded up).</param>
     /// <param name="sigma">Gaussian standard deviation in the range [0.1, 10.0]. Defaults to 1.4.</param>
     public GaussianBlurFilter(int kernelSize, double sigma = 1.4)
     {
         _kernelSize = NormalizeKernelSize(kernelSize);
         _sigma = NormalizeSigma(sigma);
-        _kernel = GenerateGaussianKernel(_kernelSize, _sigma);
-        _factor = CalculateFactor(_kernel);
         _kernel1D = GenerateGaussianKernel1D(_kernelSize, _sigma);
+    }
+
+    /// <summary>
+    /// Creates a <see cref="GaussianBlurFilter"/> with a kernel size automatically computed from <paramref name="sigma"/>
+    /// using <c>2 * ceil(3 * sigma) + 1</c>, clamped to [3, 63].
+    /// </summary>
+    /// <param name="sigma">Gaussian standard deviation in the range [0.1, 10.0].</param>
+    /// <returns>A configured <see cref="GaussianBlurFilter"/> instance.</returns>
+    public static GaussianBlurFilter FromSigma(double sigma)
+    {
+        double normalizedSigma = NormalizeSigma(sigma);
+        int kernelSize = NormalizeKernelSize(2 * (int)Math.Ceiling(3.0 * normalizedSigma) + 1);
+        return new GaussianBlurFilter(kernelSize, normalizedSigma);
     }
 
     /// <inheritdoc />
@@ -88,7 +98,7 @@ public sealed class GaussianBlurFilter : ConvolutionFilterBase
     internal static int NormalizeKernelSize(int value)
     {
         int odd = value % 2 == 0 ? value + 1 : value;
-        return Math.Clamp(odd, 3, 15);
+        return Math.Clamp(odd, 3, 63);
     }
 
     internal static double NormalizeSigma(double value) =>
@@ -96,33 +106,47 @@ public sealed class GaussianBlurFilter : ConvolutionFilterBase
 
     private void RegenerateKernel()
     {
-        _kernel = GenerateGaussianKernel(_kernelSize, _sigma);
-        _factor = CalculateFactor(_kernel);
+        _kernel = null;
+        _factor = null;
         _kernel1D = GenerateGaussianKernel1D(_kernelSize, _sigma);
     }
 
     [SkipLocalsInit]
     internal static float[] GenerateGaussianKernel1D(int size, double sigma)
     {
-        Span<double> raw = stackalloc double[size];
-        int center = size / 2;
-        double twoSigma2 = 2.0 * sigma * sigma;
-        double sum = 0.0;
-
-        for (int i = 0; i < size; i++)
+        const int MaxStackSize = 128;
+        double[]? rented = size > MaxStackSize ? ArrayPool<double>.Shared.Rent(size) : null;
+        Span<double> raw = rented is not null ? rented.AsSpan(0, size) : stackalloc double[size];
+        try
         {
-            int d = i - center;
-            double v = Math.Exp(-(d * d) / twoSigma2);
-            raw[i] = v;
-            sum += v;
+            int center = size / 2;
+            double invTwoSigma2 = 1.0 / (2.0 * sigma * sigma);
+            double sum = 0.0;
+
+            for (int i = 0; i < center; i++)
+            {
+                int d = i - center;
+                double v = Math.Exp(-(d * d) * invTwoSigma2);
+                raw[i] = v;
+                raw[size - 1 - i] = v;
+                sum += 2.0 * v;
+            }
+
+            raw[center] = 1.0;
+            sum += 1.0;
+
+            double invSum = sum > 0.0 ? 1.0 / sum : 1.0;
+            var result = new float[size];
+            for (int i = 0; i < size; i++)
+                result[i] = (float)(raw[i] * invSum);
+
+            return result;
         }
-
-        double invSum = sum > 0.0 ? 1.0 / sum : 1.0;
-        var result = new float[size];
-        for (int i = 0; i < size; i++)
-            result[i] = (float)(raw[i] * invSum);
-
-        return result;
+        finally
+        {
+            if (rented is not null)
+                ArrayPool<double>.Shared.Return(rented);
+        }
     }
 
     private static double[,] GenerateGaussianKernel(int size, double sigma)
