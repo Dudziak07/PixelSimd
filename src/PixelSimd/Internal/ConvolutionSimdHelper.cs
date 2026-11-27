@@ -51,15 +51,23 @@ internal static class ConvolutionSimdHelper
         int seamElements = seamRows * width;
         int cursor = interiorStart;
 
-        for (int b = 0; b < bandCount - 1; b++)
+        try
         {
-            int bandRows = rowsPerBand + (b < remainderRows ? 1 : 0);
-            int seamY = cursor + bandRows;
-            cursor = seamY;
+            for (int b = 0; b < bandCount - 1; b++)
+            {
+                int bandRows = rowsPerBand + (b < remainderRows ? 1 : 0);
+                int seamY = cursor + bandRows;
+                cursor = seamY;
 
-            var rented = ArrayPool<PixelData>.Shared.Rent(seamElements);
-            pixels.AsSpan((seamY - radius) * width, seamElements).CopyTo(rented.AsSpan(0, seamElements));
-            seams[b] = rented;
+                var rented = ArrayPool<PixelData>.Shared.Rent(seamElements);
+                pixels.AsSpan((seamY - radius) * width, seamElements).CopyTo(rented.AsSpan(0, seamElements));
+                seams[b] = rented;
+            }
+        }
+        catch
+        {
+            ReturnSeams(seams);
+            throw;
         }
 
         return (bandCount, seams);
@@ -167,7 +175,7 @@ internal static class ConvolutionSimdHelper
         int radius = kernelSize / 2;
         var pixels = imageBuffer.Pixels;
 
-        if (width < kernelSize || height < kernelSize || pixels.Length < width * height || radius == 0)
+        if (width < kernelSize || height < kernelSize || pixels.Length < width * height || radius == 0 || (kernelSize & 1) == 0)
             return;
 
         var (bandCount, seams) = PrepareBands(pixels, width, height, radius,
@@ -491,21 +499,30 @@ internal static class ConvolutionSimdHelper
             return;
         }
 
-        int maxTempLen = MaxStripWidth + 2 * radius;
+        int stripWidth = Math.Clamp(65_536 / (kernelSize * 4), Math.Max(64, radius), MaxStripWidth);
+        int maxTempLen = stripWidth + 2 * radius;
         int maxRowFloats = maxTempLen * 4;
-        int maxRowStride = (maxRowFloats & 255) == 0 ? maxRowFloats + 16 : maxRowFloats;
+        int maxRowStride = maxRowFloats + 16;
         int bandRows = y1 - y0;
-        int haloLen = bandRows * radius;
+        bool needsHalos = width - 2 * radius > stripWidth;
+        int haloLen = needsHalos ? bandRows * radius : 0;
 
-        float[] tiledRing = ArrayPool<float>.Shared.Rent(kernelSize * maxRowStride);
-        PixelData[] tempRowArr = ArrayPool<PixelData>.Shared.Rent(maxTempLen);
-        PixelData[] curLeftHaloArr = ArrayPool<PixelData>.Shared.Rent(haloLen);
-        PixelData[] nextLeftHaloArr = ArrayPool<PixelData>.Shared.Rent(haloLen);
+        float[]? tiledRing = null;
+        PixelData[]? tempRowArr = null;
+        PixelData[]? curLeftHaloArr = null;
+        PixelData[]? nextLeftHaloArr = null;
         try
         {
-            for (int xStart = radius; xStart < width - radius; xStart += MaxStripWidth)
+            tiledRing = ArrayPool<float>.Shared.Rent(kernelSize * maxRowStride);
+            tempRowArr = ArrayPool<PixelData>.Shared.Rent(maxTempLen);
+            if (needsHalos)
             {
-                int xEnd = Math.Min(xStart + MaxStripWidth, width - radius);
+                curLeftHaloArr = ArrayPool<PixelData>.Shared.Rent(haloLen);
+                nextLeftHaloArr = ArrayPool<PixelData>.Shared.Rent(haloLen);
+            }
+            for (int xStart = radius; xStart < width - radius; xStart += stripWidth)
+            {
+                int xEnd = Math.Min(xStart + stripWidth, width - radius);
                 int stripLen = xEnd - xStart;
                 int tempLen = stripLen + 2 * radius;
                 int stripRowFloats = tempLen * 4;
@@ -514,8 +531,8 @@ internal static class ConvolutionSimdHelper
                 bool hasNextStrip = xEnd < width - radius;
 
                 Span<PixelData> tempRow = tempRowArr.AsSpan(0, tempLen);
-                Span<PixelData> curLeftHalo = curLeftHaloArr.AsSpan(0, haloLen);
-                Span<PixelData> nextLeftHalo = nextLeftHaloArr.AsSpan(0, haloLen);
+                Span<PixelData> curLeftHalo = curLeftHaloArr is not null ? curLeftHaloArr.AsSpan(0, haloLen) : default;
+                Span<PixelData> nextLeftHalo = nextLeftHaloArr is not null ? nextLeftHaloArr.AsSpan(0, haloLen) : default;
 
                 for (int i = 0; i < kernelSize - 1; i++)
                 {
@@ -565,10 +582,14 @@ internal static class ConvolutionSimdHelper
         }
         finally
         {
-            ArrayPool<float>.Shared.Return(tiledRing);
-            ArrayPool<PixelData>.Shared.Return(tempRowArr);
-            ArrayPool<PixelData>.Shared.Return(curLeftHaloArr);
-            ArrayPool<PixelData>.Shared.Return(nextLeftHaloArr);
+            if (tiledRing is not null)
+                ArrayPool<float>.Shared.Return(tiledRing);
+            if (tempRowArr is not null)
+                ArrayPool<PixelData>.Shared.Return(tempRowArr);
+            if (curLeftHaloArr is not null)
+                ArrayPool<PixelData>.Shared.Return(curLeftHaloArr);
+            if (nextLeftHaloArr is not null)
+                ArrayPool<PixelData>.Shared.Return(nextLeftHaloArr);
         }
     }
 
@@ -602,7 +623,8 @@ internal static class ConvolutionSimdHelper
         ReadOnlySpan<byte> srcBytes = MemoryMarshal.AsBytes(srcRow);
         ref byte srcRef = ref MemoryMarshal.GetReference(srcBytes);
         ref float dstRef = ref MemoryMarshal.GetReference(dstFloats);
-        float centerWeight = kernel1D[radius];
+        ref float kRef = ref MemoryMarshal.GetArrayDataReference(kernel1D);
+        float centerWeight = Unsafe.Add(ref kRef, radius);
 
         int x = radius;
         int end = width - radius;
@@ -619,11 +641,11 @@ internal static class ConvolutionSimdHelper
 
                 for (int k = 1; k <= radius; k++)
                 {
-                    var wk = Vector512.Create(kernel1D[radius + k]);
+                    var wk = Vector512.Create(Unsafe.Add(ref kRef, radius + k));
                     int kBytes = k * 4;
                     Vector512<float> left = Vector512.ConvertToSingle(Avx512F.ConvertToVector512Int32(Vector128.LoadUnsafe(ref srcRef, (nuint)(centerByteOffset - kBytes))));
                     Vector512<float> right = Vector512.ConvertToSingle(Avx512F.ConvertToVector512Int32(Vector128.LoadUnsafe(ref srcRef, (nuint)(centerByteOffset + kBytes))));
-                    acc += wk * (left + right);
+                    acc = Avx512F.FusedMultiplyAdd(wk, left + right, acc);
                 }
 
                 acc.StoreUnsafe(ref dstRef, (nuint)centerByteOffset);
@@ -633,6 +655,7 @@ internal static class ConvolutionSimdHelper
         if (Avx2.IsSupported && end - x >= 2)
         {
             var cw = Vector256.Create(centerWeight);
+            bool hasFma = Fma.IsSupported;
             int simdEnd = end - 2;
 
             for (; x <= simdEnd; x += 2)
@@ -642,11 +665,12 @@ internal static class ConvolutionSimdHelper
 
                 for (int k = 1; k <= radius; k++)
                 {
-                    var wk = Vector256.Create(kernel1D[radius + k]);
+                    var wk = Vector256.Create(Unsafe.Add(ref kRef, radius + k));
                     int kBytes = k * 4;
                     Vector256<float> left = Vector256.ConvertToSingle(Avx2.ConvertToVector256Int32(Vector128.CreateScalarUnsafe(Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref srcRef, centerByteOffset - kBytes))).AsByte()));
                     Vector256<float> right = Vector256.ConvertToSingle(Avx2.ConvertToVector256Int32(Vector128.CreateScalarUnsafe(Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref srcRef, centerByteOffset + kBytes))).AsByte()));
-                    acc += wk * (left + right);
+                    Vector256<float> sum = left + right;
+                    acc = hasFma ? Fma.MultiplyAdd(wk, sum, acc) : acc + wk * sum;
                 }
 
                 acc.StoreUnsafe(ref dstRef, (nuint)centerByteOffset);
@@ -662,7 +686,7 @@ internal static class ConvolutionSimdHelper
 
             for (int k = 1; k <= radius; k++)
             {
-                float w = kernel1D[radius + k];
+                float w = Unsafe.Add(ref kRef, radius + k);
                 int lb = (x - k) * 4;
                 int rb = (x + k) * 4;
                 sumR += (Unsafe.Add(ref srcRef, lb) + Unsafe.Add(ref srcRef, rb)) * w;
@@ -692,103 +716,119 @@ internal static class ConvolutionSimdHelper
         int centerRowOffset = centerSlot * rowStride;
         float centerWeight = kernel1D[radius];
 
-        Span<int> upOffsets = stackalloc int[radius];
-        Span<int> dnOffsets = stackalloc int[radius];
-        for (int k = 1; k <= radius; k++)
+        const int MaxStackRadius = 128;
+        int[]? rentedOffsets = radius > MaxStackRadius ? ArrayPool<int>.Shared.Rent(radius * 2) : null;
+        Span<int> upOffsets = rentedOffsets is not null ? rentedOffsets.AsSpan(0, radius) : stackalloc int[radius];
+        Span<int> dnOffsets = rentedOffsets is not null ? rentedOffsets.AsSpan(radius, radius) : stackalloc int[radius];
+        try
         {
-            int upSlot = centerSlot - k;
-            if (upSlot < 0) upSlot += kernelSize;
-            int dnSlot = centerSlot + k;
-            if (dnSlot >= kernelSize) dnSlot -= kernelSize;
-            upOffsets[k - 1] = upSlot * rowStride;
-            dnOffsets[k - 1] = dnSlot * rowStride;
-        }
-
-        int x = radius;
-        int end = width - radius;
-
-        if (Avx512F.IsSupported && BitConverter.IsLittleEndian && end - x >= 4)
-        {
-            var cw = Vector512.Create(centerWeight);
-            var minZero = Vector512.Create(0.0f);
-            var max255 = Vector512.Create(255.0f);
-            var rgbMask = Vector128.Create(0x00FFFFFFu).AsByte();
-            var aMask = Vector128.Create(0xFF000000u).AsByte();
-            int simdEnd = end - 4;
-
-            for (; x <= simdEnd; x += 4)
-            {
-                int fOff = x * 4;
-                Vector512<float> acc = Vector512.LoadUnsafe(ref ringBase, (nuint)(centerRowOffset + fOff)) * cw;
-
-                for (int k = 1; k <= radius; k++)
-                {
-                    var wk = Vector512.Create(kernel1D[radius + k]);
-                    Vector512<float> top = Vector512.LoadUnsafe(ref ringBase, (nuint)(upOffsets[k - 1] + fOff));
-                    Vector512<float> bot = Vector512.LoadUnsafe(ref ringBase, (nuint)(dnOffsets[k - 1] + fOff));
-                    acc += wk * (top + bot);
-                }
-
-                acc = Vector512.Min(Vector512.Max(acc, minZero), max255);
-                Vector512<uint> ints = Avx512F.ConvertToVector512Int32WithTruncation(acc).AsUInt32();
-                Vector256<ushort> u16 = Vector512.Narrow(ints, ints).GetLower();
-                Vector128<byte> packed = Vector256.Narrow(u16, u16).GetLower();
-                Vector128<byte> orig = Vector128.LoadUnsafe(ref dstRef, (nuint)fOff);
-                ((packed & rgbMask) | (orig & aMask)).StoreUnsafe(ref dstRef, (nuint)fOff);
-            }
-        }
-
-        if (Avx2.IsSupported && BitConverter.IsLittleEndian && end - x >= 2)
-        {
-            var cw = Vector256.Create(centerWeight);
-            var minZero = Vector256.Create(0.0f);
-            var max255 = Vector256.Create(255.0f);
-            int simdEnd = end - 2;
-
-            for (; x <= simdEnd; x += 2)
-            {
-                int fOff = x * 4;
-                Vector256<float> acc = Vector256.LoadUnsafe(ref ringBase, (nuint)(centerRowOffset + fOff)) * cw;
-
-                for (int k = 1; k <= radius; k++)
-                {
-                    var wk = Vector256.Create(kernel1D[radius + k]);
-                    Vector256<float> top = Vector256.LoadUnsafe(ref ringBase, (nuint)(upOffsets[k - 1] + fOff));
-                    Vector256<float> bot = Vector256.LoadUnsafe(ref ringBase, (nuint)(dnOffsets[k - 1] + fOff));
-                    acc += wk * (top + bot);
-                }
-
-                acc = Vector256.Min(Vector256.Max(acc, minZero), max255);
-                Vector256<uint> ints = Avx.ConvertToVector256Int32WithTruncation(acc).AsUInt32();
-                Vector128<ushort> u16 = Vector256.Narrow(ints, ints).GetLower();
-                Vector128<byte> bytes = Vector128.Narrow(u16, u16);
-
-                ulong packed2Px = bytes.AsUInt64().GetElement(0);
-                ref ulong pxOut2 = ref Unsafe.As<byte, ulong>(ref Unsafe.Add(ref dstRef, fOff));
-                pxOut2 = (packed2Px & 0x00FFFFFF_00FFFFFFul) | (pxOut2 & 0xFF000000_FF000000ul);
-            }
-        }
-
-        for (; x < end; x++)
-        {
-            int fOff = x * 4;
-            float sumR = Unsafe.Add(ref ringBase, centerRowOffset + fOff) * centerWeight;
-            float sumG = Unsafe.Add(ref ringBase, centerRowOffset + fOff + 1) * centerWeight;
-            float sumB = Unsafe.Add(ref ringBase, centerRowOffset + fOff + 2) * centerWeight;
-
             for (int k = 1; k <= radius; k++)
             {
-                float w = kernel1D[radius + k];
-                int uOff = upOffsets[k - 1] + fOff;
-                int dOff = dnOffsets[k - 1] + fOff;
-                sumR += (Unsafe.Add(ref ringBase, uOff) + Unsafe.Add(ref ringBase, dOff)) * w;
-                sumG += (Unsafe.Add(ref ringBase, uOff + 1) + Unsafe.Add(ref ringBase, dOff + 1)) * w;
-                sumB += (Unsafe.Add(ref ringBase, uOff + 2) + Unsafe.Add(ref ringBase, dOff + 2)) * w;
+                int upSlot = centerSlot - k;
+                if (upSlot < 0) upSlot += kernelSize;
+                int dnSlot = centerSlot + k;
+                if (dnSlot >= kernelSize) dnSlot -= kernelSize;
+                upOffsets[k - 1] = upSlot * rowStride;
+                dnOffsets[k - 1] = dnSlot * rowStride;
             }
 
-            Unsafe.Add(ref dstRef, fOff) = (byte)Math.Clamp(sumR, 0.0f, 255.0f);
-            Unsafe.Add(ref dstRef, fOff + 1) = (byte)Math.Clamp(sumG, 0.0f, 255.0f);
-            Unsafe.Add(ref dstRef, fOff + 2) = (byte)Math.Clamp(sumB, 0.0f, 255.0f);
+            ref float kRef = ref MemoryMarshal.GetArrayDataReference(kernel1D);
+            ref int upRef = ref MemoryMarshal.GetReference(upOffsets);
+            ref int dnRef = ref MemoryMarshal.GetReference(dnOffsets);
+
+            int x = radius;
+            int end = width - radius;
+
+            if (Avx512F.IsSupported && BitConverter.IsLittleEndian && end - x >= 4)
+            {
+                var cw = Vector512.Create(centerWeight);
+                var minZero = Vector512.Create(0.0f);
+                var max255 = Vector512.Create(255.0f);
+                var rgbMask = Vector128.Create(0x00FFFFFFu).AsByte();
+                var aMask = Vector128.Create(0xFF000000u).AsByte();
+                int simdEnd = end - 4;
+
+                for (; x <= simdEnd; x += 4)
+                {
+                    int fOff = x * 4;
+                    Vector512<float> acc = Vector512.LoadUnsafe(ref ringBase, (nuint)(centerRowOffset + fOff)) * cw;
+
+                    for (int k = 0; k < radius; k++)
+                    {
+                        var wk = Vector512.Create(Unsafe.Add(ref kRef, radius + 1 + k));
+                        Vector512<float> top = Vector512.LoadUnsafe(ref ringBase, (nuint)(Unsafe.Add(ref upRef, k) + fOff));
+                        Vector512<float> bot = Vector512.LoadUnsafe(ref ringBase, (nuint)(Unsafe.Add(ref dnRef, k) + fOff));
+                        acc = Avx512F.FusedMultiplyAdd(wk, top + bot, acc);
+                    }
+
+                    acc = Vector512.Min(Vector512.Max(acc, minZero), max255);
+                    Vector512<uint> ints = Avx512F.ConvertToVector512Int32WithTruncation(acc).AsUInt32();
+                    Vector256<ushort> u16 = Vector512.Narrow(ints, ints).GetLower();
+                    Vector128<byte> packed = Vector256.Narrow(u16, u16).GetLower();
+                    Vector128<byte> orig = Vector128.LoadUnsafe(ref dstRef, (nuint)fOff);
+                    ((packed & rgbMask) | (orig & aMask)).StoreUnsafe(ref dstRef, (nuint)fOff);
+                }
+            }
+
+            if (Avx2.IsSupported && BitConverter.IsLittleEndian && end - x >= 2)
+            {
+                var cw = Vector256.Create(centerWeight);
+                var minZero = Vector256.Create(0.0f);
+                var max255 = Vector256.Create(255.0f);
+                bool hasFma = Fma.IsSupported;
+                int simdEnd = end - 2;
+
+                for (; x <= simdEnd; x += 2)
+                {
+                    int fOff = x * 4;
+                    Vector256<float> acc = Vector256.LoadUnsafe(ref ringBase, (nuint)(centerRowOffset + fOff)) * cw;
+
+                    for (int k = 0; k < radius; k++)
+                    {
+                        var wk = Vector256.Create(Unsafe.Add(ref kRef, radius + 1 + k));
+                        Vector256<float> top = Vector256.LoadUnsafe(ref ringBase, (nuint)(Unsafe.Add(ref upRef, k) + fOff));
+                        Vector256<float> bot = Vector256.LoadUnsafe(ref ringBase, (nuint)(Unsafe.Add(ref dnRef, k) + fOff));
+                        Vector256<float> sum = top + bot;
+                        acc = hasFma ? Fma.MultiplyAdd(wk, sum, acc) : acc + wk * sum;
+                    }
+
+                    acc = Vector256.Min(Vector256.Max(acc, minZero), max255);
+                    Vector256<uint> ints = Avx.ConvertToVector256Int32WithTruncation(acc).AsUInt32();
+                    Vector128<ushort> u16 = Vector256.Narrow(ints, ints).GetLower();
+                    Vector128<byte> bytes = Vector128.Narrow(u16, u16);
+
+                    ulong packed2Px = bytes.AsUInt64().GetElement(0);
+                    ref ulong pxOut2 = ref Unsafe.As<byte, ulong>(ref Unsafe.Add(ref dstRef, fOff));
+                    pxOut2 = (packed2Px & 0x00FFFFFF_00FFFFFFul) | (pxOut2 & 0xFF000000_FF000000ul);
+                }
+            }
+
+            for (; x < end; x++)
+            {
+                int fOff = x * 4;
+                float sumR = Unsafe.Add(ref ringBase, centerRowOffset + fOff) * centerWeight;
+                float sumG = Unsafe.Add(ref ringBase, centerRowOffset + fOff + 1) * centerWeight;
+                float sumB = Unsafe.Add(ref ringBase, centerRowOffset + fOff + 2) * centerWeight;
+
+                for (int k = 0; k < radius; k++)
+                {
+                    float w = Unsafe.Add(ref kRef, radius + 1 + k);
+                    int uOff = Unsafe.Add(ref upRef, k) + fOff;
+                    int dOff = Unsafe.Add(ref dnRef, k) + fOff;
+                    sumR += (Unsafe.Add(ref ringBase, uOff) + Unsafe.Add(ref ringBase, dOff)) * w;
+                    sumG += (Unsafe.Add(ref ringBase, uOff + 1) + Unsafe.Add(ref ringBase, dOff + 1)) * w;
+                    sumB += (Unsafe.Add(ref ringBase, uOff + 2) + Unsafe.Add(ref ringBase, dOff + 2)) * w;
+                }
+
+                Unsafe.Add(ref dstRef, fOff) = (byte)Math.Clamp(sumR, 0.0f, 255.0f);
+                Unsafe.Add(ref dstRef, fOff + 1) = (byte)Math.Clamp(sumG, 0.0f, 255.0f);
+                Unsafe.Add(ref dstRef, fOff + 2) = (byte)Math.Clamp(sumB, 0.0f, 255.0f);
+            }
+        }
+        finally
+        {
+            if (rentedOffsets is not null)
+                ArrayPool<int>.Shared.Return(rentedOffsets);
         }
     }
 

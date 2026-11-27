@@ -184,6 +184,25 @@ public static class ImageBufferExtensions
     }
 
     /// <summary>
+    /// Applies deterministic additive white Gaussian noise (AWGN) to <paramref name="buffer"/> in place while preserving alpha.
+    /// </summary>
+    /// <param name="buffer">The image buffer to process.</param>
+    /// <param name="sigma">Normalized noise standard deviation in [0.0, 1.0]. Defaults to 0.05.</param>
+    /// <param name="seed">Deterministic PRNG seed. Defaults to 0.</param>
+    /// <param name="monochrome">If <see langword="true"/>, adds identical noise to R, G, and B channels. Defaults to <see langword="false"/>.</param>
+    /// <returns>The same <see cref="ImageBuffer"/> instance for method chaining.</returns>
+    public static ImageBuffer GaussianNoise(
+        this ImageBuffer buffer,
+        double sigma = 0.05,
+        int seed = 0,
+        bool monochrome = false)
+    {
+        ArgumentNullException.ThrowIfNull(buffer);
+        new GaussianNoiseFilter(sigma, seed, monochrome).Apply(buffer);
+        return buffer;
+    }
+
+    /// <summary>
     /// Applies a SIMD-accelerated 3x3 box blur filter to <paramref name="buffer"/> in place while preserving alpha.
     /// </summary>
     /// <param name="buffer">The image buffer to process.</param>
@@ -199,7 +218,7 @@ public static class ImageBufferExtensions
     /// Applies a SIMD-accelerated separable Gaussian blur filter to <paramref name="buffer"/> in place while preserving alpha.
     /// </summary>
     /// <param name="buffer">The image buffer to process.</param>
-    /// <param name="kernelSize">Odd convolution kernel size in [3, 15] (even values are rounded up). Defaults to 5.</param>
+    /// <param name="kernelSize">Odd convolution kernel size in [3, 63] (even values are rounded up). Defaults to 5.</param>
     /// <param name="sigma">Gaussian standard deviation in [0.1, 10.0]. Defaults to 1.4.</param>
     /// <returns>The same <see cref="ImageBuffer"/> instance for method chaining.</returns>
     public static ImageBuffer GaussianBlur(this ImageBuffer buffer, int kernelSize = 5, double sigma = 1.4)
@@ -250,7 +269,8 @@ public static class ImageBufferExtensions
     }
 
     /// <summary>
-    /// Resizes <paramref name="buffer"/> to <paramref name="newWidth"/>, computing height with a 0.5 character aspect-ratio correction factor.
+    /// Resizes <paramref name="buffer"/> to <paramref name="newWidth"/>, computing height with a 0.5 character aspect-ratio correction factor
+    /// using <see cref="ResizeMode.NearestNeighbor"/>.
     /// </summary>
     /// <param name="buffer">The source image buffer.</param>
     /// <param name="newWidth">The target width in pixels (must be at least 1).</param>
@@ -262,7 +282,22 @@ public static class ImageBufferExtensions
     }
 
     /// <summary>
-    /// Resizes <paramref name="buffer"/> to the specified <paramref name="newWidth"/> and <paramref name="newHeight"/>.
+    /// Resizes <paramref name="buffer"/> to <paramref name="newWidth"/>, computing height with a 0.5 character aspect-ratio correction factor
+    /// using the specified <paramref name="mode"/>.
+    /// </summary>
+    /// <param name="buffer">The source image buffer.</param>
+    /// <param name="newWidth">The target width in pixels (must be at least 1).</param>
+    /// <param name="mode">The resampling algorithm to use.</param>
+    /// <returns>A newly allocated resized <see cref="ImageBuffer"/>, or <paramref name="buffer"/> if it has zero width or height.</returns>
+    public static ImageBuffer Resize(this ImageBuffer buffer, int newWidth, ResizeMode mode)
+    {
+        ArgumentNullException.ThrowIfNull(buffer);
+        return ImageResizer.Resize(buffer, newWidth, mode);
+    }
+
+    /// <summary>
+    /// Resizes <paramref name="buffer"/> to the specified <paramref name="newWidth"/> and <paramref name="newHeight"/>
+    /// using <see cref="ResizeMode.NearestNeighbor"/>.
     /// </summary>
     /// <param name="buffer">The source image buffer.</param>
     /// <param name="newWidth">The target width in pixels (must be at least 1).</param>
@@ -272,6 +307,21 @@ public static class ImageBufferExtensions
     {
         ArgumentNullException.ThrowIfNull(buffer);
         return ImageResizer.Resize(buffer, newWidth, newHeight);
+    }
+
+    /// <summary>
+    /// Resizes <paramref name="buffer"/> to the specified <paramref name="newWidth"/> and <paramref name="newHeight"/>
+    /// using the specified <paramref name="mode"/>.
+    /// </summary>
+    /// <param name="buffer">The source image buffer.</param>
+    /// <param name="newWidth">The target width in pixels (must be at least 1).</param>
+    /// <param name="newHeight">The target height in pixels (must be at least 1).</param>
+    /// <param name="mode">The resampling algorithm to use.</param>
+    /// <returns>A newly allocated resized <see cref="ImageBuffer"/>, or <paramref name="buffer"/> if it has zero width or height.</returns>
+    public static ImageBuffer Resize(this ImageBuffer buffer, int newWidth, int newHeight, ResizeMode mode)
+    {
+        ArgumentNullException.ThrowIfNull(buffer);
+        return ImageResizer.Resize(buffer, newWidth, newHeight, mode);
     }
 
     /// <summary>
@@ -289,6 +339,34 @@ public static class ImageBufferExtensions
         {
             AsciiMode = mode,
             BlockSize = blockSize
+        };
+        return converter.Convert(buffer);
+    }
+
+    /// <summary>
+    /// Converts <paramref name="buffer"/> into a multi-line ASCII art string with inversion and aspect-ratio options.
+    /// </summary>
+    /// <param name="buffer">The image buffer to convert.</param>
+    /// <param name="mode">The character ramp complexity mode.</param>
+    /// <param name="blockSize">The pixel sampling step size per character.</param>
+    /// <param name="invert">If <see langword="true"/>, inverts luminance for dark backgrounds.</param>
+    /// <param name="fontAspectRatio">Character cell aspect-ratio correction factor. Defaults to 0.47.</param>
+    /// <returns>A multi-line ASCII representation of <paramref name="buffer"/>.</returns>
+    public static string ToAscii(
+        this ImageBuffer buffer,
+        AsciiMode mode,
+        int blockSize,
+        bool invert,
+        double fontAspectRatio = 0.47)
+    {
+        ArgumentNullException.ThrowIfNull(buffer);
+
+        var converter = new AsciiConverter
+        {
+            AsciiMode = mode,
+            BlockSize = blockSize,
+            Invert = invert,
+            FontAspectRatio = fontAspectRatio
         };
         return converter.Convert(buffer);
     }

@@ -21,6 +21,9 @@ public abstract class FilterBenchmarksBase
     private readonly BoxBlurFilter _boxBlur = new();
     private readonly GaussianBlurFilter _gaussian5 = new() { KernelSize = 5, Sigma = 1.4 };
     private readonly GaussianBlurFilter _gaussian15 = new() { KernelSize = 15, Sigma = 4.0 };
+    private readonly GaussianBlurFilter _gaussian47 = GaussianBlurFilter.FromSigma(7.5);
+    private readonly GaussianNoiseFilter _gaussianNoise = new(0.05, seed: 42);
+    private readonly GaussianNoiseFilter _gaussianNoiseMono = new(0.05, seed: 42, monochrome: true);
     private readonly EdgeDetectionFilter _edgeDetection = new();
     private readonly SharpenFilter _sharpen = new();
     private readonly SobelEdgeFilter _sobelEdge = new();
@@ -84,6 +87,15 @@ public abstract class FilterBenchmarksBase
     public void GaussianBlur15x15() => _gaussian15.Apply(_buffer);
 
     [Benchmark]
+    public void GaussianBlur47x47() => _gaussian47.Apply(_buffer);
+
+    [Benchmark]
+    public void GaussianNoise() => _gaussianNoise.Apply(_buffer);
+
+    [Benchmark]
+    public void GaussianNoiseMono() => _gaussianNoiseMono.Apply(_buffer);
+
+    [Benchmark]
     public void EdgeDetection3x3() => _edgeDetection.Apply(_buffer);
 
     [Benchmark]
@@ -97,6 +109,15 @@ public abstract class FilterBenchmarksBase
 
     [Benchmark]
     public ImageBuffer ResizeTo320() => ImageResizer.Resize(_buffer, 320);
+
+    [Benchmark]
+    public ImageBuffer ResizeBilinearTo320() => ImageResizer.Resize(_buffer, 320, ResizeMode.Bilinear);
+
+    [Benchmark]
+    public ImageBuffer ResizeBicubicTo320() => ImageResizer.Resize(_buffer, 320, ResizeMode.Bicubic);
+
+    [Benchmark]
+    public ImageBuffer ResizeAreaTo320() => ImageResizer.Resize(_buffer, 320, ResizeMode.Area);
 
     [Benchmark]
     public string AsciiSimple() => _asciiSimple.Convert(_buffer);
