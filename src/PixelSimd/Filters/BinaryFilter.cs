@@ -130,6 +130,15 @@ public sealed class BinaryFilter : IFilter
         PixelData[] pixels = buffer.Pixels;
         int length = buffer.Width * buffer.Height;
 
+        if (SelectedMethod == BinarizationMethod.Manual)
+        {
+            int manual = ManualThreshold;
+            CalculatedThreshold = manual;
+            PixelOperations.ForEachSlice(pixels, length, manual, static (slice, state) =>
+                PixelOperations.ApplyBinaryThreshold(slice, state));
+            return;
+        }
+
         _lastHistogram ??= new int[256];
         Array.Clear(_lastHistogram);
         CalculateHistogram(pixels, length, _lastHistogram, _histogramSyncLock);
@@ -137,7 +146,6 @@ public sealed class BinaryFilter : IFilter
 
         int threshold = SelectedMethod switch
         {
-            BinarizationMethod.Manual => ManualThreshold,
             BinarizationMethod.PercentBlack => CalculateThresholdFromPercent(_lastHistogram, _lastTotalPixels, PercentBlack),
             BinarizationMethod.MeanIterative => CalculateThresholdMeanIterative(_lastHistogram),
             BinarizationMethod.Otsu => CalculateThresholdOtsu(_lastHistogram, _lastTotalPixels),

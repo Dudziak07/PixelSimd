@@ -580,6 +580,32 @@ public static class PixelOperations
         int len = data.Length;
         int i = 0;
 
+#if NET9_0_OR_GREATER
+        if (Avx512Vbmi.IsSupported && len >= 16)
+        {
+            Vector512<byte> t0 = Vector512.LoadUnsafe(ref lutRef, 0);
+            Vector512<byte> t1 = Vector512.LoadUnsafe(ref lutRef, 64);
+            Vector512<byte> t2 = Vector512.LoadUnsafe(ref lutRef, 128);
+            Vector512<byte> t3 = Vector512.LoadUnsafe(ref lutRef, 192);
+            Vector512<byte> rgbMask = Vector512.Create(0x00FFFFFFu).AsByte();
+            Vector512<byte> aMask = Vector512.Create(0xFF000000u).AsByte();
+            Vector512<sbyte> zero = Vector512<sbyte>.Zero;
+            ref byte bytePtr = ref MemoryMarshal.GetReference(MemoryMarshal.AsBytes(pixels));
+
+            int simdEnd = len - 16;
+            for (; i <= simdEnd; i += 16)
+            {
+                nuint byteOffset = (nuint)(i * 4);
+                Vector512<byte> px = Vector512.LoadUnsafe(ref bytePtr, byteOffset);
+                Vector512<byte> lo = Avx512Vbmi.PermuteVar64x8x2(t0, px, t1);
+                Vector512<byte> hi = Avx512Vbmi.PermuteVar64x8x2(t2, px, t3);
+                Vector512<byte> hiMask = Vector512.LessThan(px.AsSByte(), zero).AsByte();
+                Vector512<byte> mapped = Vector512.ConditionalSelect(hiMask, hi, lo);
+                ((mapped & rgbMask) | (px & aMask)).StoreUnsafe(ref bytePtr, byteOffset);
+            }
+        }
+#endif
+
         int unrolledEnd = len - 4;
         for (; i <= unrolledEnd; i += 4)
         {

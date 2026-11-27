@@ -174,6 +174,34 @@ public class PixelOperationsTests
         Assert.Throws<ArgumentException>(() => PixelOperations.ApplyLut(pixels, shortLut));
     }
 
+    [Fact]
+    public void ApplyLut_AllByteValuesAcrossSimdAndTail_IsBitExact()
+    {
+        byte[] lut = new byte[256];
+        for (int i = 0; i < 256; i++)
+            lut[i] = (byte)((i * 73 + 41) & 0xFF);
+
+        const int count = 275; // Exercises 16-px AVX-512 VBMI chunks + unrolled/scalar tail and all 0..255 byte values
+        var source = new PixelData[count];
+        for (int i = 0; i < count; i++)
+        {
+            byte r = (byte)(i & 0xFF);
+            byte g = (byte)((i + 85) & 0xFF);
+            byte b = (byte)((255 - (i & 0xFF)) & 0xFF);
+            byte a = (byte)((i * 19 + 7) & 0xFF);
+            source[i] = new PixelData(r, g, b, a);
+        }
+
+        var actual = (PixelData[])source.Clone();
+        PixelOperations.ApplyLut(actual, lut);
+
+        for (int i = 0; i < count; i++)
+        {
+            var s = source[i];
+            Assert.Equal(new PixelData(lut[s.R], lut[s.G], lut[s.B], s.A), actual[i]);
+        }
+    }
+
     [Theory]
     [MemberData(nameof(SpanLengths))]
     public void AccumulateHistogram_MatchesScalarGrayscaleCounts(int length)
