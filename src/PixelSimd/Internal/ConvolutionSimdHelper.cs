@@ -439,48 +439,157 @@ internal static class ConvolutionSimdHelper
         int y0,
         int y1)
     {
+        const int MaxStripWidth = 1024;
         int rowFloats = width * 4;
-        float[] ring = ArrayPool<float>.Shared.Rent(kernelSize * rowFloats);
-        try
+
+        if (kernelSize * rowFloats <= 65_536)
         {
-            for (int i = 0; i < kernelSize - 1; i++)
+            // Pad stride by 16 floats (64 bytes) when a row is a multiple of 1 KB to avoid L1D 4K-aliasing.
+            int rowStride = (rowFloats & 255) == 0 ? rowFloats + 16 : rowFloats;
+            float[] ring = ArrayPool<float>.Shared.Rent(kernelSize * rowStride);
+            try
             {
-                int srcY = y0 - radius + i;
-                var srcRow = GetSourceRow(pixels, seams, width, radius, bandIndex, bandCount, y0, y1, srcY);
-                HorizontalGaussianRow(srcRow, ring.AsSpan(i * rowFloats, rowFloats), width, radius, kernel1D);
+                for (int i = 0; i < kernelSize - 1; i++)
+                {
+                    int srcY = y0 - radius + i;
+                    var srcRow = GetSourceRow(pixels, seams, width, radius, bandIndex, bandCount, y0, y1, srcY);
+                    HorizontalGaussianRow(srcRow, ring.AsSpan(i * rowStride, rowFloats), width, radius, kernel1D);
+                }
+
+                int nextSlot = kernelSize - 1;
+                int centerSlot = radius;
+
+                for (int y = y0; y < y1; y++)
+                {
+                    var srcRow = GetSourceRow(pixels, seams, width, radius, bandIndex, bandCount, y0, y1, y + radius);
+                    HorizontalGaussianRow(srcRow, ring.AsSpan(nextSlot * rowStride, rowFloats), width, radius, kernel1D);
+
+                    VerticalGaussianRow(
+                        ring,
+                        rowStride,
+                        kernelSize,
+                        centerSlot,
+                        radius,
+                        kernel1D,
+                        pixels.AsSpan(y * width, width),
+                        width);
+
+                    nextSlot++;
+                    if (nextSlot == kernelSize)
+                        nextSlot = 0;
+
+                    centerSlot++;
+                    if (centerSlot == kernelSize)
+                        centerSlot = 0;
+                }
+            }
+            finally
+            {
+                ArrayPool<float>.Shared.Return(ring);
             }
 
-            int nextSlot = kernelSize - 1;
-            int centerSlot = radius;
+            return;
+        }
 
-            for (int y = y0; y < y1; y++)
+        int maxTempLen = MaxStripWidth + 2 * radius;
+        int maxRowFloats = maxTempLen * 4;
+        int maxRowStride = (maxRowFloats & 255) == 0 ? maxRowFloats + 16 : maxRowFloats;
+        int bandRows = y1 - y0;
+        int haloLen = bandRows * radius;
+
+        float[] tiledRing = ArrayPool<float>.Shared.Rent(kernelSize * maxRowStride);
+        PixelData[] tempRowArr = ArrayPool<PixelData>.Shared.Rent(maxTempLen);
+        PixelData[] curLeftHaloArr = ArrayPool<PixelData>.Shared.Rent(haloLen);
+        PixelData[] nextLeftHaloArr = ArrayPool<PixelData>.Shared.Rent(haloLen);
+        try
+        {
+            for (int xStart = radius; xStart < width - radius; xStart += MaxStripWidth)
             {
-                var srcRow = GetSourceRow(pixels, seams, width, radius, bandIndex, bandCount, y0, y1, y + radius);
-                HorizontalGaussianRow(srcRow, ring.AsSpan(nextSlot * rowFloats, rowFloats), width, radius, kernel1D);
+                int xEnd = Math.Min(xStart + MaxStripWidth, width - radius);
+                int stripLen = xEnd - xStart;
+                int tempLen = stripLen + 2 * radius;
+                int stripRowFloats = tempLen * 4;
+                int stripRowStride = (stripRowFloats & 255) == 0 ? stripRowFloats + 16 : stripRowFloats;
+                bool hasLeftHalo = xStart > radius;
+                bool hasNextStrip = xEnd < width - radius;
 
-                VerticalGaussianRow(
-                    ring,
-                    rowFloats,
-                    kernelSize,
-                    centerSlot,
-                    radius,
-                    kernel1D,
-                    pixels.AsSpan(y * width, width),
-                    width);
+                Span<PixelData> tempRow = tempRowArr.AsSpan(0, tempLen);
+                Span<PixelData> curLeftHalo = curLeftHaloArr.AsSpan(0, haloLen);
+                Span<PixelData> nextLeftHalo = nextLeftHaloArr.AsSpan(0, haloLen);
 
-                nextSlot++;
-                if (nextSlot == kernelSize)
-                    nextSlot = 0;
+                for (int i = 0; i < kernelSize - 1; i++)
+                {
+                    int srcY = y0 - radius + i;
+                    var srcRow = GetSourceRow(pixels, seams, width, radius, bandIndex, bandCount, y0, y1, srcY);
+                    FillStripTempRow(srcRow, srcY, y0, y1, xStart, stripLen, radius, hasLeftHalo, curLeftHalo, tempRow);
+                    HorizontalGaussianRow(tempRow, tiledRing.AsSpan(i * stripRowStride, stripRowFloats), tempLen, radius, kernel1D);
+                }
 
-                centerSlot++;
-                if (centerSlot == kernelSize)
-                    centerSlot = 0;
+                int nextSlot = kernelSize - 1;
+                int centerSlot = radius;
+
+                for (int y = y0; y < y1; y++)
+                {
+                    int srcY = y + radius;
+                    var srcRow = GetSourceRow(pixels, seams, width, radius, bandIndex, bandCount, y0, y1, srcY);
+                    FillStripTempRow(srcRow, srcY, y0, y1, xStart, stripLen, radius, hasLeftHalo, curLeftHalo, tempRow);
+                    HorizontalGaussianRow(tempRow, tiledRing.AsSpan(nextSlot * stripRowStride, stripRowFloats), tempLen, radius, kernel1D);
+
+                    if (hasNextStrip)
+                    {
+                        pixels.AsSpan(y * width + xEnd - radius, radius)
+                            .CopyTo(nextLeftHalo.Slice((y - y0) * radius, radius));
+                    }
+
+                    VerticalGaussianRow(
+                        tiledRing,
+                        stripRowStride,
+                        kernelSize,
+                        centerSlot,
+                        radius,
+                        kernel1D,
+                        pixels.AsSpan(y * width + xStart - radius, tempLen),
+                        tempLen);
+
+                    nextSlot++;
+                    if (nextSlot == kernelSize)
+                        nextSlot = 0;
+
+                    centerSlot++;
+                    if (centerSlot == kernelSize)
+                        centerSlot = 0;
+                }
+
+                (curLeftHaloArr, nextLeftHaloArr) = (nextLeftHaloArr, curLeftHaloArr);
             }
         }
         finally
         {
-            ArrayPool<float>.Shared.Return(ring);
+            ArrayPool<float>.Shared.Return(tiledRing);
+            ArrayPool<PixelData>.Shared.Return(tempRowArr);
+            ArrayPool<PixelData>.Shared.Return(curLeftHaloArr);
+            ArrayPool<PixelData>.Shared.Return(nextLeftHaloArr);
         }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void FillStripTempRow(
+        ReadOnlySpan<PixelData> srcRow,
+        int srcY,
+        int y0,
+        int y1,
+        int xStart,
+        int stripLen,
+        int radius,
+        bool hasLeftHalo,
+        ReadOnlySpan<PixelData> curLeftHalo,
+        Span<PixelData> tempRow)
+    {
+        srcRow.Slice(xStart, stripLen + radius).CopyTo(tempRow.Slice(radius, stripLen + radius));
+        if (hasLeftHalo && srcY >= y0 && srcY < y1)
+            curLeftHalo.Slice((srcY - y0) * radius, radius).CopyTo(tempRow.Slice(0, radius));
+        else
+            srcRow.Slice(xStart - radius, radius).CopyTo(tempRow.Slice(0, radius));
     }
 
     private static void HorizontalGaussianRow(
@@ -569,7 +678,7 @@ internal static class ConvolutionSimdHelper
 
     private static void VerticalGaussianRow(
         float[] ring,
-        int rowFloats,
+        int rowStride,
         int kernelSize,
         int centerSlot,
         int radius,
@@ -580,8 +689,20 @@ internal static class ConvolutionSimdHelper
         Span<byte> dstBytes = MemoryMarshal.AsBytes(rowPixels);
         ref byte dstRef = ref MemoryMarshal.GetReference(dstBytes);
         ref float ringBase = ref MemoryMarshal.GetArrayDataReference(ring);
-        int centerRowOffset = centerSlot * rowFloats;
+        int centerRowOffset = centerSlot * rowStride;
         float centerWeight = kernel1D[radius];
+
+        Span<int> upOffsets = stackalloc int[radius];
+        Span<int> dnOffsets = stackalloc int[radius];
+        for (int k = 1; k <= radius; k++)
+        {
+            int upSlot = centerSlot - k;
+            if (upSlot < 0) upSlot += kernelSize;
+            int dnSlot = centerSlot + k;
+            if (dnSlot >= kernelSize) dnSlot -= kernelSize;
+            upOffsets[k - 1] = upSlot * rowStride;
+            dnOffsets[k - 1] = dnSlot * rowStride;
+        }
 
         int x = radius;
         int end = width - radius;
@@ -602,14 +723,9 @@ internal static class ConvolutionSimdHelper
 
                 for (int k = 1; k <= radius; k++)
                 {
-                    int upSlot = centerSlot - k;
-                    if (upSlot < 0) upSlot += kernelSize;
-                    int dnSlot = centerSlot + k;
-                    if (dnSlot >= kernelSize) dnSlot -= kernelSize;
-
                     var wk = Vector512.Create(kernel1D[radius + k]);
-                    Vector512<float> top = Vector512.LoadUnsafe(ref ringBase, (nuint)(upSlot * rowFloats + fOff));
-                    Vector512<float> bot = Vector512.LoadUnsafe(ref ringBase, (nuint)(dnSlot * rowFloats + fOff));
+                    Vector512<float> top = Vector512.LoadUnsafe(ref ringBase, (nuint)(upOffsets[k - 1] + fOff));
+                    Vector512<float> bot = Vector512.LoadUnsafe(ref ringBase, (nuint)(dnOffsets[k - 1] + fOff));
                     acc += wk * (top + bot);
                 }
 
@@ -636,14 +752,9 @@ internal static class ConvolutionSimdHelper
 
                 for (int k = 1; k <= radius; k++)
                 {
-                    int upSlot = centerSlot - k;
-                    if (upSlot < 0) upSlot += kernelSize;
-                    int dnSlot = centerSlot + k;
-                    if (dnSlot >= kernelSize) dnSlot -= kernelSize;
-
                     var wk = Vector256.Create(kernel1D[radius + k]);
-                    Vector256<float> top = Vector256.LoadUnsafe(ref ringBase, (nuint)(upSlot * rowFloats + fOff));
-                    Vector256<float> bot = Vector256.LoadUnsafe(ref ringBase, (nuint)(dnSlot * rowFloats + fOff));
+                    Vector256<float> top = Vector256.LoadUnsafe(ref ringBase, (nuint)(upOffsets[k - 1] + fOff));
+                    Vector256<float> bot = Vector256.LoadUnsafe(ref ringBase, (nuint)(dnOffsets[k - 1] + fOff));
                     acc += wk * (top + bot);
                 }
 
@@ -667,14 +778,9 @@ internal static class ConvolutionSimdHelper
 
             for (int k = 1; k <= radius; k++)
             {
-                int upSlot = centerSlot - k;
-                if (upSlot < 0) upSlot += kernelSize;
-                int dnSlot = centerSlot + k;
-                if (dnSlot >= kernelSize) dnSlot -= kernelSize;
-
                 float w = kernel1D[radius + k];
-                int uOff = upSlot * rowFloats + fOff;
-                int dOff = dnSlot * rowFloats + fOff;
+                int uOff = upOffsets[k - 1] + fOff;
+                int dOff = dnOffsets[k - 1] + fOff;
                 sumR += (Unsafe.Add(ref ringBase, uOff) + Unsafe.Add(ref ringBase, dOff)) * w;
                 sumG += (Unsafe.Add(ref ringBase, uOff + 1) + Unsafe.Add(ref ringBase, dOff + 1)) * w;
                 sumB += (Unsafe.Add(ref ringBase, uOff + 2) + Unsafe.Add(ref ringBase, dOff + 2)) * w;

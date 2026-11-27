@@ -206,6 +206,27 @@ public class FilterOracleAndEdgeTests
         Assert.True(metrics.PsnrDb >= 48.0 || double.IsPositiveInfinity(metrics.PsnrDb), $"Gaussian PSNR too low: {metrics.PsnrDb:F2} dB");
     }
 
+    [Fact]
+    public void GaussianBlurFilter_WideImageCrossingStripBoundary_MatchesExact2DReference()
+    {
+        const int width = 2048;
+        const int height = 48;
+        const int kernelSize = 15;
+        const double sigma = 4.0;
+
+        var source = TestImageFactory.CreateNoise(width, height, seed: 314);
+        var expected = ReferenceFilterOracles.ReferenceGaussian2D(source, kernelSize, sigma);
+
+        var actual = TestImageFactory.Clone(source);
+        new GaussianBlurFilter { KernelSize = kernelSize, Sigma = sigma }.Apply(actual);
+
+        int offset = kernelSize / 2;
+        var metrics = TestImageFactory.Compare(expected, actual, ignoreBorder: true, borderOffset: offset);
+        Assert.True(metrics.MaxChannelDelta <= 1, $"Tiled Gaussian max delta: {metrics.MaxChannelDelta}");
+        for (int i = 0; i < source.Pixels.Length; i++)
+            Assert.Equal(source.Pixels[i].A, actual.Pixels[i].A);
+    }
+
     [Theory]
     [InlineData(31, 29)]
     [InlineData(127, 65)]
