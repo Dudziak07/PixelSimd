@@ -27,6 +27,7 @@ public abstract class FilterBenchmarksBase
     private readonly EdgeDetectionFilter _edgeDetection = new();
     private readonly SharpenFilter _sharpen = new();
     private readonly SobelEdgeFilter _sobelEdge = new();
+    private readonly UnsharpMaskFilter _unsharpMask = new(1.4, 1.5, threshold: 0);
     private readonly FisheyeFilter _fisheye = new(1.0);
     private readonly AsciiConverter _asciiSimple = new() { AsciiMode = AsciiMode.Simple, BlockSize = 4 };
     private readonly AsciiConverter _asciiFull = new() { AsciiMode = AsciiMode.Full, BlockSize = 4 };
@@ -103,6 +104,9 @@ public abstract class FilterBenchmarksBase
 
     [Benchmark]
     public void SobelEdge3x3() => _sobelEdge.Apply(_buffer);
+
+    [Benchmark]
+    public void UnsharpMask() => _unsharpMask.Apply(_buffer);
 
     [Benchmark]
     public void Fisheye() => _fisheye.Apply(_buffer);
