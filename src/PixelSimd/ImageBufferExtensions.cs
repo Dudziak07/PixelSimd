@@ -284,6 +284,19 @@ public static class ImageBufferExtensions
     }
 
     /// <summary>
+    /// Applies a SIMD-accelerated 2D median filter to <paramref name="buffer"/> in place while preserving alpha.
+    /// </summary>
+    /// <param name="buffer">The image buffer to process.</param>
+    /// <param name="kernelSize">Odd kernel size in [3, 31] (even values are rounded up). Defaults to 3.</param>
+    /// <returns>The same <see cref="ImageBuffer"/> instance for method chaining.</returns>
+    public static ImageBuffer Median(this ImageBuffer buffer, int kernelSize = 3)
+    {
+        ArgumentNullException.ThrowIfNull(buffer);
+        new MedianFilter(kernelSize).Apply(buffer);
+        return buffer;
+    }
+
+    /// <summary>
     /// Resizes <paramref name="buffer"/> to <paramref name="newWidth"/>, computing height with a 0.5 character aspect-ratio correction factor
     /// using <see cref="ResizeMode.NearestNeighbor"/>.
     /// </summary>

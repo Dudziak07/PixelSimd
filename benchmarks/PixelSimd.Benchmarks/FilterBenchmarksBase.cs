@@ -28,6 +28,8 @@ public abstract class FilterBenchmarksBase
     private readonly SharpenFilter _sharpen = new();
     private readonly SobelEdgeFilter _sobelEdge = new();
     private readonly UnsharpMaskFilter _unsharpMask = new(1.4, 1.5, threshold: 0);
+    private readonly MedianFilter _median3 = new(3);
+    private readonly MedianFilter _median7 = new(7);
     private readonly FisheyeFilter _fisheye = new(1.0);
     private readonly AsciiConverter _asciiSimple = new() { AsciiMode = AsciiMode.Simple, BlockSize = 4 };
     private readonly AsciiConverter _asciiFull = new() { AsciiMode = AsciiMode.Full, BlockSize = 4 };
@@ -107,6 +109,12 @@ public abstract class FilterBenchmarksBase
 
     [Benchmark]
     public void UnsharpMask() => _unsharpMask.Apply(_buffer);
+
+    [Benchmark]
+    public void Median3x3() => _median3.Apply(_buffer);
+
+    [Benchmark]
+    public void Median7x7() => _median7.Apply(_buffer);
 
     [Benchmark]
     public void Fisheye() => _fisheye.Apply(_buffer);
