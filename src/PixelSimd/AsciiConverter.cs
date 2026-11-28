@@ -167,8 +167,8 @@ public sealed class AsciiConverter : IImageToTextConverter
         }
         else
         {
-            int count = blockRows * validBlockSize;
-            int halfCount = count >> 1;
+            long count = (long)blockRows * validBlockSize;
+            long halfCount = count >> 1;
             int x = 0;
 
             if (BitConverter.IsLittleEndian && (validBlockSize is 1 or 2 or 4))
@@ -203,7 +203,7 @@ public sealed class AsciiConverter : IImageToTextConverter
                             }
 
                             sumVec.StoreUnsafe(ref accRef);
-                            EmitBlocks(ref accRef, 16, validBlockSize, count, halfCount, invert, ref lutRef, ref dstRef, destOffset + x);
+                            EmitBlocks(ref accRef, 16, validBlockSize, (int)count, (int)halfCount, invert, ref lutRef, ref dstRef, destOffset + x);
                         }
                     }
                 }
@@ -236,7 +236,7 @@ public sealed class AsciiConverter : IImageToTextConverter
                             }
 
                             sumVec.StoreUnsafe(ref accRef);
-                            EmitBlocks(ref accRef, 8, validBlockSize, count, halfCount, invert, ref lutRef, ref dstRef, destOffset + x);
+                            EmitBlocks(ref accRef, 8, validBlockSize, (int)count, (int)halfCount, invert, ref lutRef, ref dstRef, destOffset + x);
                         }
                     }
                 }
@@ -245,7 +245,7 @@ public sealed class AsciiConverter : IImageToTextConverter
             int tailSourceX = x * validBlockSize;
             for (; x < widthInBlocks; x++)
             {
-                int sum = 0;
+                long sum = 0;
                 for (int sy = srcY0; sy < srcY1; sy++)
                 {
                     int rowBase = sy * imgWidth + tailSourceX;
@@ -256,7 +256,7 @@ public sealed class AsciiConverter : IImageToTextConverter
                     }
                 }
 
-                int gray = (sum + halfCount) / count;
+                int gray = (int)((sum + halfCount) / count);
                 if (invert)
                     gray = 255 - gray;
                 Unsafe.Add(ref dstRef, destOffset + x) = Unsafe.Add(ref lutRef, gray);

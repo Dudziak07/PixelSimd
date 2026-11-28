@@ -426,26 +426,32 @@ public sealed class MedianFilter : IFilter
         int coarseLen = firstStripCols * 16;
         int medianRank = (kernelSize * kernelSize) / 2;
         int bandRows = y1 - y0;
-        int rowBufCount = Math.Min(kernelSize, bandRows);
 
         // Rent per-channel fine (<= 32,768 ushorts = 64 KB each) and coarse (<= 2,048 ushorts = 4 KB each) arrays to guarantee zero LOH allocations.
-        ushort[] colFineR = ArrayPool<ushort>.Shared.Rent(fineLen);
-        ushort[] colFineG = ArrayPool<ushort>.Shared.Rent(fineLen);
-        ushort[] colFineB = ArrayPool<ushort>.Shared.Rent(fineLen);
-        ushort[] colCoarseR = ArrayPool<ushort>.Shared.Rent(coarseLen);
-        ushort[] colCoarseG = ArrayPool<ushort>.Shared.Rent(coarseLen);
-        ushort[] colCoarseB = ArrayPool<ushort>.Shared.Rent(coarseLen);
-
-        // Ring buffer of kernelSize rows (1 strip wide) so in-place writes to pixels[y] never corrupt future rows' source reads.
-        PixelData[] rowRing = ArrayPool<PixelData>.Shared.Rent(kernelSize * firstStripCols);
-        // Saves the rightmost `radius` source pixels of the current strip for rows [y0, y1) before in-place writes overwrite them,
-        // so the next horizontal strip's left border reads unmodified source pixels.
-        PixelData[]? leftOverlap = totalOutCols > maxStripOutCols
-            ? ArrayPool<PixelData>.Shared.Rent(bandRows * radius)
-            : null;
+        ushort[]? colFineR = null;
+        ushort[]? colFineG = null;
+        ushort[]? colFineB = null;
+        ushort[]? colCoarseR = null;
+        ushort[]? colCoarseG = null;
+        ushort[]? colCoarseB = null;
+        PixelData[]? rowRing = null;
+        PixelData[]? leftOverlap = null;
 
         try
         {
+            colFineR = ArrayPool<ushort>.Shared.Rent(fineLen);
+            colFineG = ArrayPool<ushort>.Shared.Rent(fineLen);
+            colFineB = ArrayPool<ushort>.Shared.Rent(fineLen);
+            colCoarseR = ArrayPool<ushort>.Shared.Rent(coarseLen);
+            colCoarseG = ArrayPool<ushort>.Shared.Rent(coarseLen);
+            colCoarseB = ArrayPool<ushort>.Shared.Rent(coarseLen);
+
+            // Ring buffer of kernelSize rows (1 strip wide) so in-place writes to pixels[y] never corrupt future rows' source reads.
+            rowRing = ArrayPool<PixelData>.Shared.Rent(kernelSize * firstStripCols);
+            // Saves the rightmost `radius` source pixels of the current strip for rows [y0, y1) before in-place writes overwrite them,
+            // so the next horizontal strip's left border reads unmodified source pixels.
+            if (totalOutCols > maxStripOutCols)
+                leftOverlap = ArrayPool<PixelData>.Shared.Rent(bandRows * radius);
             Span<ushort> winFineR = stackalloc ushort[256];
             Span<ushort> winFineG = stackalloc ushort[256];
             Span<ushort> winFineB = stackalloc ushort[256];
@@ -545,13 +551,20 @@ public sealed class MedianFilter : IFilter
         {
             if (leftOverlap != null)
                 ArrayPool<PixelData>.Shared.Return(leftOverlap);
-            ArrayPool<PixelData>.Shared.Return(rowRing);
-            ArrayPool<ushort>.Shared.Return(colCoarseB);
-            ArrayPool<ushort>.Shared.Return(colCoarseG);
-            ArrayPool<ushort>.Shared.Return(colCoarseR);
-            ArrayPool<ushort>.Shared.Return(colFineB);
-            ArrayPool<ushort>.Shared.Return(colFineG);
-            ArrayPool<ushort>.Shared.Return(colFineR);
+            if (rowRing != null)
+                ArrayPool<PixelData>.Shared.Return(rowRing);
+            if (colCoarseB != null)
+                ArrayPool<ushort>.Shared.Return(colCoarseB);
+            if (colCoarseG != null)
+                ArrayPool<ushort>.Shared.Return(colCoarseG);
+            if (colCoarseR != null)
+                ArrayPool<ushort>.Shared.Return(colCoarseR);
+            if (colFineB != null)
+                ArrayPool<ushort>.Shared.Return(colFineB);
+            if (colFineG != null)
+                ArrayPool<ushort>.Shared.Return(colFineG);
+            if (colFineR != null)
+                ArrayPool<ushort>.Shared.Return(colFineR);
         }
     }
 
