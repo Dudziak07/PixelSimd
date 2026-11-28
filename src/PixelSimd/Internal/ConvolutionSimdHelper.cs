@@ -221,7 +221,7 @@ internal static class ConvolutionSimdHelper
         int radius = kernelSize / 2;
         var pixels = imageBuffer.Pixels;
 
-        if (width < kernelSize || height < kernelSize || pixels.Length < width * height || radius == 0)
+        if (width < kernelSize || height < kernelSize || pixels.Length < width * height || radius == 0 || (kernelSize & 1) == 0)
             return;
 
         var (bandCount, seams) = PrepareBands(pixels, width, height, radius,
@@ -942,21 +942,31 @@ internal static class ConvolutionSimdHelper
             return;
         }
 
-        int maxTempLen = MaxStripWidth + 2 * radius;
+        int stripWidth = Math.Clamp(65_536 / (kernelSize * 4), Math.Max(64, radius), MaxStripWidth);
+        int maxTempLen = stripWidth + 2 * radius;
         int maxRowFloats = maxTempLen * 4;
         int maxRowStride = maxRowFloats + 16;
         int bandRows = y1 - y0;
-        int haloLen = bandRows * radius;
+        bool needsHalos = width - 2 * radius > stripWidth;
+        int haloLen = needsHalos ? bandRows * radius : 0;
 
-        float[] tiledRing = ArrayPool<float>.Shared.Rent(kernelSize * maxRowStride);
-        PixelData[] tempRowArr = ArrayPool<PixelData>.Shared.Rent(maxTempLen);
-        PixelData[] curLeftHaloArr = ArrayPool<PixelData>.Shared.Rent(haloLen);
-        PixelData[] nextLeftHaloArr = ArrayPool<PixelData>.Shared.Rent(haloLen);
+        float[]? tiledRing = null;
+        PixelData[]? tempRowArr = null;
+        PixelData[]? curLeftHaloArr = null;
+        PixelData[]? nextLeftHaloArr = null;
         try
         {
-            for (int xStart = radius; xStart < width - radius; xStart += MaxStripWidth)
+            tiledRing = ArrayPool<float>.Shared.Rent(kernelSize * maxRowStride);
+            tempRowArr = ArrayPool<PixelData>.Shared.Rent(maxTempLen);
+            if (needsHalos)
             {
-                int xEnd = Math.Min(xStart + MaxStripWidth, width - radius);
+                curLeftHaloArr = ArrayPool<PixelData>.Shared.Rent(haloLen);
+                nextLeftHaloArr = ArrayPool<PixelData>.Shared.Rent(haloLen);
+            }
+
+            for (int xStart = radius; xStart < width - radius; xStart += stripWidth)
+            {
+                int xEnd = Math.Min(xStart + stripWidth, width - radius);
                 int stripLen = xEnd - xStart;
                 int tempLen = stripLen + 2 * radius;
                 int stripRowFloats = tempLen * 4;
@@ -965,8 +975,8 @@ internal static class ConvolutionSimdHelper
                 bool hasNextStrip = xEnd < width - radius;
 
                 Span<PixelData> tempRow = tempRowArr.AsSpan(0, tempLen);
-                Span<PixelData> curLeftHalo = curLeftHaloArr.AsSpan(0, haloLen);
-                Span<PixelData> nextLeftHalo = nextLeftHaloArr.AsSpan(0, haloLen);
+                Span<PixelData> curLeftHalo = curLeftHaloArr is not null ? curLeftHaloArr.AsSpan(0, haloLen) : default;
+                Span<PixelData> nextLeftHalo = nextLeftHaloArr is not null ? nextLeftHaloArr.AsSpan(0, haloLen) : default;
 
                 for (int i = 0; i < kernelSize - 1; i++)
                 {
@@ -1018,10 +1028,10 @@ internal static class ConvolutionSimdHelper
         }
         finally
         {
-            ArrayPool<float>.Shared.Return(tiledRing);
-            ArrayPool<PixelData>.Shared.Return(tempRowArr);
-            ArrayPool<PixelData>.Shared.Return(curLeftHaloArr);
-            ArrayPool<PixelData>.Shared.Return(nextLeftHaloArr);
+            if (tiledRing is not null) ArrayPool<float>.Shared.Return(tiledRing);
+            if (tempRowArr is not null) ArrayPool<PixelData>.Shared.Return(tempRowArr);
+            if (curLeftHaloArr is not null) ArrayPool<PixelData>.Shared.Return(curLeftHaloArr);
+            if (nextLeftHaloArr is not null) ArrayPool<PixelData>.Shared.Return(nextLeftHaloArr);
         }
     }
 

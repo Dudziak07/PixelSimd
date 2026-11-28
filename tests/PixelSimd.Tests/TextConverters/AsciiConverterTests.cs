@@ -105,4 +105,26 @@ public class AsciiConverterTests
         converter.FontAspectRatio = double.NaN;
         Assert.Equal(0.47, converter.FontAspectRatio);
     }
+
+    [Fact]
+    public void Convert_ExtremeBlockCount_DoesNotOverflowAccumulator()
+    {
+        // 3000 x 3000 white image with BlockSize = 3000 -> 9,000,000 pixels per block (> int.MaxValue / 255)
+        var buffer = ImageBuffer.CreateUninitialized(3000, 3000);
+        buffer.AsSpan().Fill(new PixelData(255, 255, 255, 255));
+
+        var converter = new AsciiConverter
+        {
+            AsciiMode = AsciiMode.Simple,
+            BlockSize = 3000,
+            FontAspectRatio = 1.0
+        };
+
+        string result = converter.Convert(buffer);
+        Assert.Equal(" " + Environment.NewLine, result);
+
+        converter.Invert = true;
+        string inverted = converter.Convert(buffer);
+        Assert.Equal("#" + Environment.NewLine, inverted);
+    }
 }
