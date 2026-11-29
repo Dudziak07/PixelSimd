@@ -16,7 +16,7 @@ public static class AsciiCharacterRamps
     public const string Simple = "#@%=+*:-. ";
 
     /// <summary>
-    /// Full 70-character high-detail ASCII ramp.
+    /// Full 66-character high-detail ASCII ramp.
     /// </summary>
     public const string Full = @"$@BPWMQHDkhqdpbwmZ0OLCJUYXzcvunxrjft/\|()1{}[]?-_+~<>i!lI;:,""^`'. ";
 }
