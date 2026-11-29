@@ -1,12 +1,24 @@
 # PixelSimd
 
+[![NuGet](https://img.shields.io/nuget/v/PixelSimd.svg)](https://www.nuget.org/packages/PixelSimd)
+[![CI](https://github.com/Dudziak07/PixelSimd/actions/workflows/ci.yml/badge.svg)](https://github.com/Dudziak07/PixelSimd/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/Dudziak07/PixelSimd/blob/main/LICENSE)
+[![.NET](https://img.shields.io/badge/.NET-8%20%7C%209%20%7C%2010%20%7C%2011-512BD4.svg)](https://dotnet.microsoft.com/)
+
 Zero-allocation, SIMD-accelerated (`AVX-512` / `AVX2` / `Vector128`) pure .NET image processing library supporting `.NET 8`, `.NET 9`, `.NET 10`, and `.NET 11`.
+
+## Installation
+
+```bash
+dotnet add package PixelSimd
+```
 
 ## Overview
 
 - **Zero external native dependencies** — 100% pure managed C# built on `System.Runtime.Intrinsics` (`Vector512` / `Avx512BW`, `Vector256` / `Avx2`, `Vector128`) with portable scalar fallbacks.
-- **Zero LOH allocations** — uses `ImageBuffer.CreateUninitialized`, `ArrayPool<T>.Shared` ring buffers, boundary seam snapshots, and parallel row/slice processing over `Span<PixelData>`.
-- **Multi-targeted for .NET 8–11** — ships optimized `net8.0`, `net9.0`, `net10.0`, and `net11.0` assemblies (using `.NET 9+` APIs such as `System.Threading.Lock` and `params ReadOnlySpan<IFilter>` where available).
+- **Zero LOH allocations** — uses `ImageBuffer.CreateUninitialized`, `ArrayPool<T>.Shared` ring buffers, strip tiling, and parallel row/slice processing over `Span<PixelData>`.
+- **Multi-targeted for .NET 8–11** — ships optimized `net8.0`, `net9.0`, `net10.0`, and `net11.0` assemblies (leveraging `.NET 9+` APIs such as `System.Threading.Lock` and `params ReadOnlySpan<IFilter>` where available).
+- **Trimmable & NativeAOT-ready** — `IsTrimmable` and `IsAotCompatible` enabled, deterministic builds with `.snupkg` symbols and full XML documentation.
 
 ## Quickstart
 
@@ -22,11 +34,11 @@ for (int i = 0; i < pixels.Length; i++)
 
 // Fluent in-place filter pipeline
 buffer.Grayscale()
-      .GaussianBlur(5, 1.4)
-      .Sharpen();
+      .GaussianBlur(kernelSize: 5, sigma: 1.4)
+      .UnsharpMask(sigma: 1.4, amount: 1.0, threshold: 4);
 
 // Resize and convert to ASCII art
-ImageBuffer thumbnail = buffer.Resize(160);
+ImageBuffer thumbnail = buffer.Resize(160, ResizeMode.Area);
 string ascii = thumbnail.ToAscii(AsciiMode.Simple, blockSize: 2);
 ```
 
@@ -54,31 +66,46 @@ histogram.Clear();
 PixelOperations.AccumulateHistogram(pixels, histogram);
 ```
 
-## Included Filters & Converters
+## Included Filters, Resizers & Converters
 
-### Point & LUT Filters (`PixelSimd.Filters`)
-- **`NegativeFilter`** — inverts R, G, and B channels in place while preserving alpha.
-- **`GrayscaleFilter`** — converts pixels to Rec. 601 grayscale in place while preserving alpha.
-- **`SepiaFilter`** — applies a sepia tone color matrix while preserving alpha.
-- **`ChannelFilter`** — isolates a single RGB channel (`ChannelSelector.R`, `G`, or `B`).
-- **`SwapChannelsFilter`** — swaps a pair of RGB channels (`SwapMode.RB`, `RG`, or `GB`).
-- **`BrightnessContrastFilter`** — adjusts brightness (`[-255, 255]`) and contrast (`[0.0, 3.0]`) via a precomputed 256-entry LUT.
-- **`BinaryFilter`** — binarizes images using `BinarizationMethod.Manual`, `PercentBlack`, `MeanIterative`, or `Otsu` thresholding.
-- **`GaussianNoiseFilter`** — applies deterministic, thread-count-independent additive white Gaussian noise (`Sigma` in `[0.0, 1.0]`, `Seed`, `Monochrome`) while preserving alpha.
+> For exact equations, fixed-point coefficients, rounding rules, boundary handling, and academic citations, see the [Mathematical & Algorithmic Reference](https://github.com/Dudziak07/PixelSimd/blob/main/docs/MATHEMATICS.md).
 
-### Distortion Filters (`PixelSimd.Filters`)
-- **`FisheyeFilter`** — applies radial barrel or pincushion distortion using pooled temporary buffers.
+### Point, LUT, Noise & Distortion Filters (`PixelSimd.Filters`)
 
-### Convolution Filters (`PixelSimd.Filters.Convolution`)
-- **`BoxBlurFilter`** — SIMD-accelerated 3x3 box blur.
-- **`GaussianBlurFilter`** — SIMD-accelerated separable Gaussian blur (`KernelSize` in `[3, 63]`, `Sigma` in `[0.1, 10.0]`, plus `GaussianBlurFilter.FromSigma(sigma)`).
-- **`EdgeDetectionFilter`** — SIMD-accelerated 3x3 Laplacian edge detection.
-- **`SharpenFilter`** — SIMD-accelerated 3x3 sharpen filter.
-- **`SobelEdgeFilter`** — SIMD-accelerated 3x3 Sobel gradient magnitude edge detection.
+| Filter / Method | Fluent Extension | Parameters & Defaults | Description |
+| --- | --- | --- | --- |
+| `NegativeFilter` | `.Negative()` | — | Inverts R, G, B (`255 - c`); preserves alpha. |
+| `GrayscaleFilter` | `.Grayscale()` | — | ITU-R BT.601 luminance (`0.299R + 0.587G + 0.114B`, Q15 SIMD); preserves alpha. |
+| `SepiaFilter` | `.Sepia()` | — | W3C/Microsoft sepia color matrix in Q15 fixed-point; preserves alpha. |
+| `ChannelFilter` | `.FilterChannel(...)` | `SelectedChannel = ChannelSelector.R` (`R`, `G`, `B`) | Isolates a single RGB channel via bitwise mask; preserves alpha. |
+| `SwapChannelsFilter` | `.SwapChannels(...)` | `SelectedMode = SwapMode.RB` (`RB`, `RG`, `GB`) | Swaps a pair of RGB channels via SIMD byte shuffle; preserves alpha. |
+| `BrightnessContrastFilter` | `.BrightnessContrast(...)` | `Brightness = 0` (`[-255, 255]`), `Contrast = 1.0` (`[0.0, 3.0]`) | 256-entry LUT transform `(i - 128) * Contrast + 128 + Brightness`. |
+| `BinaryFilter` | `.Binarize(...)` | `SelectedMethod = Manual` (fluent: `Otsu`), `ManualThreshold = 128` (`[0, 255]`), `PercentBlack = 0.5` (`[0.0, 1.0]`) | Thresholding via `Manual`, `PercentBlack` (p-tile), `MeanIterative` (ISODATA), or `Otsu`. |
+| `GaussianNoiseFilter` | `.GaussianNoise(...)` | `Sigma = 0.05` (`[0.0, 1.0]`), `Seed = 0`, `Monochrome = false` | Deterministic thread-count-independent AWGN (`xoshiro128+` / `xoroshiro128++` + Box-Muller). |
+| `FisheyeFilter` | `.Fisheye(...)` | `Strength = 1.0` | Radial power-law barrel/pincushion warp; fills outside unit disk with opaque black. |
+
+### Convolution & Rank Filters (`PixelSimd.Filters.Convolution`, `PixelSimd.Filters`)
+
+All convolution filters and `MedianFilter` preserve alpha and leave the outer `radius = KernelSize / 2` border pixels unchanged.
+
+| Filter / Method | Fluent Extension | Parameters & Defaults | Description |
+| --- | --- | --- | --- |
+| `BoxBlurFilter` | `.BoxBlur()` | Fixed `3x3` | Normalized 3x3 box blur using exact integer division (`(sum * 7282) >> 16`). |
+| `GaussianBlurFilter` | `.GaussianBlur(...)` | `KernelSize = 5` (odd `[3, 63]`), `Sigma = 1.4` (`[0.1, 10.0]`), `FromSigma(sigma)` | Separable 1D Gaussian blur in `float32` SIMD. |
+| `EdgeDetectionFilter` | `.EdgeDetection()` | Fixed `3x3` | 8-connected Laplacian edge detector (`min(255, |9 * center - sum_3x3|)`). |
+| `SharpenFilter` | `.Sharpen()` | Fixed `3x3` | 4-connected Laplacian sharpening (`5 * center - (N + S + E + W)`). |
+| `SobelEdgeFilter` | `.SobelEdge()` | Fixed `3x3` | Sobel gradient magnitude `sqrt(Gx^2 + Gy^2)` on Rec. 601 luminance. |
+| `UnsharpMaskFilter` | `.UnsharpMask(...)` | `Sigma = 1.4` (`[0.1, 10.0]`), `Amount = 1.0` (`[0.0, 5.0]`), `Threshold = 0` (`[0, 255]`), `KernelSize = 11` (odd `[3, 63]`) | Fused single-pass Gaussian blur + thresholded detail boost (`orig + Amount * diff`). |
+| `MedianFilter` | `.Median(...)` | `KernelSize = 3` (odd `[3, 31]`) | 19-comparator SIMD sorting network (`3x3`); Perreault-Hebert O(1) CTMF (`5x5`–`31x31`). |
+
+> `ConvolutionFilterBase` is also public for implementing custom `KxK` convolution kernels.
 
 ### Resizer & Text Converter (`PixelSimd`)
-- **`ImageResizer`** — resizing with `ResizeMode.NearestNeighbor`, `Bilinear`, `Bicubic` (Catmull-Rom `a = -0.5`), and `Area` (box-area averaging), using `ArrayPool<T>.Shared`, SIMD, and uninitialized destination buffers.
-- **`AsciiConverter`** — converts an `ImageBuffer` into multi-line ASCII art (`AsciiMode.Binary`, `Simple`, `Full`) using full-cell block averaging, optional `Invert` (dark mode), configurable `FontAspectRatio`, and pooled character buffers.
+
+| Type | Fluent Extension | Modes & Parameters | Description |
+| --- | --- | --- | --- |
+| `ImageResizer` | `.Resize(...)` | `ResizeMode`: `NearestNeighbor`, `Bilinear`, `Bicubic` (Catmull-Rom `a = -0.5`), `Area` | Zero-LOH strip-tiled resampling across all 4 RGBA channels with edge clamping. |
+| `AsciiConverter` | `.ToAscii(...)` | `AsciiMode`: `Binary` (2), `Simple` (10), `Full` (66); `BlockSize = 2`, `Invert = false`, `FontAspectRatio = 0.47` (`[0.1, 4.0]`) | SIMD full-cell Rec. 601 block averaging with pooled `char[]` buffers. |
 
 ## Multi-Targeting
 
@@ -91,34 +118,44 @@ PixelOperations.AccumulateHistogram(pixels, histogram);
 The BenchmarkDotNet suite lives in `benchmarks/PixelSimd.Benchmarks`:
 
 ```bash
-dotnet run -c Release --project benchmarks/PixelSimd.Benchmarks -- --filter *QuickBenchmarks*
+dotnet run -c Release -f net10.0 --project benchmarks/PixelSimd.Benchmarks -- --filter *QuickBenchmarks*
 ```
 
-Measured on `AMD Ryzen AI 9 HX PRO 370` (12C/24T), `96 GB DDR5-5600`, Windows 11, `.NET 10.0.15` (`X64 RyuJIT x86-64-v4`, `AVX-512`), BenchmarkDotNet `v0.15.8` (8 iterations):
+Measured on `AMD Ryzen AI 9 HX PRO 370` (12C/24T), `96 GB DDR5-5600`, Windows 11, `.NET 10.0.15` (`X64 RyuJIT x86-64-v4`, `AVX-512`), BenchmarkDotNet `v0.15.8` (8 iterations). See the [Full Benchmark Suite Report](https://github.com/Dudziak07/PixelSimd/blob/main/docs/BENCHMARKS.md) for all 6 suites (`PhotoScientific`, `StandardFormats`, `Portrait`, `PowerOfTwo`, and `ExtremeScale` up to `16K`).
 
-| Filter / Operation | 1080p (`1920×1080`) | ~FPS (1080p) | 4K (`3840×2160`) | ~FPS (4K) |
-| --- | ---: | ---: | ---: | ---: |
-| `Negative` | 42.18 µs | 23,709 | 850.90 µs | 1,175 |
-| `ChannelR` | 40.36 µs | 24,779 | 858.98 µs | 1,164 |
-| `SwapRB` | 40.43 µs | 24,736 | 855.54 µs | 1,169 |
-| `BrightnessContrast` | 44.55 µs | 22,446 | 774.17 µs | 1,292 |
-| `Grayscale` | 73.38 µs | 13,628 | 823.55 µs | 1,214 |
-| `BinaryManual` | 85.02 µs | 11,762 | 1.026 ms | 974 |
-| `Sepia` | 149.59 µs | 6,685 | 839.64 µs | 1,191 |
-| `BinaryOtsu` | 698.91 µs | 1,431 | 2.008 ms | 498 |
-| `GaussianNoiseMono` | 585.67 µs | 1,707 | 2.087 ms | 479 |
-| `GaussianNoise` | 1.174 ms | 852 | 4.311 ms | 232 |
-| `BoxBlur3x3` | 244.91 µs | 4,083 | 1.189 ms | 841 |
-| `Sharpen3x3` | 241.49 µs | 4,141 | 1.229 ms | 814 |
-| `EdgeDetection3x3` | 271.24 µs | 3,687 | 1.287 ms | 777 |
-| `SobelEdge3x3` | 608.04 µs | 1,645 | 2.215 ms | 451 |
-| `GaussianBlur5x5` | 823.69 µs | 1,214 | 3.443 ms | 290 |
-| `GaussianBlur15x15` | 2.354 ms | 425 | 8.675 ms | 115 |
-| `GaussianBlur47x47` | 8.242 ms | 121 | 26.108 ms | 38 |
-| `Fisheye` | 946.03 µs | 1,057 | 4.128 ms | 242 |
-| `ResizeTo320` | 51.13 µs | 19,557 | 35.85 µs | 27,891 |
-| `ResizeBilinearTo320` | 129.10 µs | 7,746 | 102.48 µs | 9,758 |
-| `ResizeBicubicTo320` | 364.45 µs | 2,744 | 340.09 µs | 2,940 |
-| `ResizeAreaTo320` | 1.336 ms | 748 | 3.845 ms | 260 |
-| `AsciiSimple` | 278.19 µs | 3,595 | 823.40 µs | 1,214 |
-| `AsciiFull` | 261.57 µs | 3,823 | 834.88 µs | 1,198 |
+| Filter / Operation | `64×64` | `640×480` | `1920×1080` | ~FPS (1080p) | `3840×2160` | ~FPS (4K) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `Negative` | 97.01 ns | 9.84 µs | 39.96 µs | 25,025 | 835.37 µs | 1,197 |
+| `ChannelR` | 96.84 ns | 9.94 µs | 39.56 µs | 25,275 | 849.49 µs | 1,177 |
+| `SwapRB` | 101.60 ns | 9.95 µs | 41.53 µs | 24,080 | 1.33 ms | 750 |
+| `BrightnessContrast` | 199.19 ns | 10.52 µs | 47.99 µs | 20,836 | 1.43 ms | 697 |
+| `Grayscale` | 352.96 ns | 13.88 µs | 67.16 µs | 14,890 | 831.83 µs | 1,202 |
+| `BinaryManual` | 423.42 ns | 16.21 µs | 79.99 µs | 12,502 | 1.19 ms | 840 |
+| `Sepia` | 828.85 ns | 27.69 µs | 141.83 µs | 7,051 | 864.65 µs | 1,157 |
+| `BinaryOtsu` | 11.31 µs | 213.83 µs | 736.19 µs | 1,358 | 2.02 ms | 495 |
+| `GaussianNoiseMono` | 6.57 µs | 103.36 µs | 549.98 µs | 1,818 | 2.07 ms | 482 |
+| `GaussianNoise` | 11.53 µs | 198.03 µs | 1.10 ms | 907 | 4.27 ms | 234 |
+| `BoxBlur3x3` | 1.55 µs | 35.73 µs | 243.96 µs | 4,099 | 1.98 ms | 506 |
+| `Sharpen3x3` | 1.49 µs | 38.97 µs | 239.99 µs | 4,167 | 1.05 ms | 956 |
+| `EdgeDetection3x3` | 2.09 µs | 42.10 µs | 270.20 µs | 3,701 | 1.14 ms | 877 |
+| `SobelEdge3x3` | 6.17 µs | 144.28 µs | 607.12 µs | 1,647 | 2.19 ms | 457 |
+| `GaussianBlur5x5` | 4.82 µs | 189.91 µs | 875.50 µs | 1,142 | 3.38 ms | 296 |
+| `GaussianBlur15x15` | 10.53 µs | 450.16 µs | 2.37 ms | 422 | 8.30 ms | 120 |
+| `GaussianBlur47x47` | 8.18 µs | 1.56 ms | 8.29 ms | 121 | 25.24 ms | 39.6 |
+| `UnsharpMask` | 10.97 µs | 359.67 µs | 1.84 ms | 542 | 6.86 ms | 146 |
+| `Median3x3` | 8.16 µs | 100.75 µs | 304.05 µs | 3,289 | 1.05 ms | 952 |
+| `Median7x7` | 128.52 µs | 3.29 ms | 16.01 ms | 62.4 | 57.86 ms | 17.3 |
+| `Fisheye` | 16.23 µs | 256.53 µs | 959.62 µs | 1,042 | 4.01 ms | 249 |
+| `ResizeTo320` | 107.21 µs | 50.05 µs | 48.86 µs | 20,467 | 43.05 µs | 23,230 |
+| `ResizeBilinearTo320` | 116.56 µs | 158.73 µs | 115.78 µs | 8,637 | 101.22 µs | 9,880 |
+| `ResizeBicubicTo320` | 159.81 µs | 488.53 µs | 465.44 µs | 2,148 | 333.50 µs | 2,998 |
+| `ResizeAreaTo320` | 149.29 µs | 418.70 µs | 1.34 ms | 744 | 3.83 ms | 261 |
+| `AsciiSimple` | 845.16 ns | 76.95 µs | 239.32 µs | 4,178 | 786.63 µs | 1,271 |
+| `AsciiFull` | 910.98 ns | 75.78 µs | 231.07 µs | 4,328 | 793.36 µs | 1,260 |
+
+## Contributing, Security & License
+
+- [Contributing Guidelines](https://github.com/Dudziak07/PixelSimd/blob/main/CONTRIBUTING.md)
+- [Changelog](https://github.com/Dudziak07/PixelSimd/blob/main/CHANGELOG.md)
+- [Security Policy](https://github.com/Dudziak07/PixelSimd/blob/main/SECURITY.md)
+- [MIT License](https://github.com/Dudziak07/PixelSimd/blob/main/LICENSE)
