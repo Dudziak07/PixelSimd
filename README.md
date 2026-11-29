@@ -1,5 +1,6 @@
 # PixelSimd
 
+[![NuGet](https://img.shields.io/nuget/v/PixelSimd.svg)](https://www.nuget.org/packages/PixelSimd)
 [![CI](https://github.com/Dudziak07/PixelSimd/actions/workflows/ci.yml/badge.svg)](https://github.com/Dudziak07/PixelSimd/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/Dudziak07/PixelSimd/blob/main/LICENSE)
 [![.NET](https://img.shields.io/badge/.NET-8%20%7C%209%20%7C%2010%20%7C%2011-512BD4.svg)](https://dotnet.microsoft.com/)
