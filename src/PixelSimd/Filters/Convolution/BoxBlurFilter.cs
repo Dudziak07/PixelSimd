@@ -7,6 +7,21 @@ namespace PixelSimd.Filters.Convolution;
 /// </summary>
 public sealed class BoxBlurFilter : ConvolutionFilterBase
 {
+    /// <summary>
+    /// Initializes a new <see cref="BoxBlurFilter"/> with <see cref="BorderMode.Clamp"/> border handling.
+    /// </summary>
+    public BoxBlurFilter()
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new <see cref="BoxBlurFilter"/> with the specified border handling mode.
+    /// </summary>
+    /// <param name="borderMode">How out-of-bounds border pixels are handled.</param>
+    public BoxBlurFilter(BorderMode borderMode) : base(borderMode)
+    {
+    }
+
     /// <inheritdoc />
     protected override double[,] Kernel { get; } =
     {
@@ -22,6 +37,6 @@ public sealed class BoxBlurFilter : ConvolutionFilterBase
     public override void Apply(ImageBuffer buffer)
     {
         ArgumentNullException.ThrowIfNull(buffer);
-        ConvolutionSimdHelper.ApplyBoxBlur3x3(buffer);
+        ConvolutionSimdHelper.ApplyBoxBlur3x3(buffer, BorderMode);
     }
 }

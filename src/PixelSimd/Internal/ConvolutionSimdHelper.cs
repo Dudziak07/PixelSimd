@@ -10,23 +10,64 @@ internal static class ConvolutionSimdHelper
 {
     private const int ParallelRowWorkThreshold = 65_536;
 
-    internal static (int BandCount, PixelData[][]? Seams) PrepareBands(
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static BorderMode ValidateBorderMode(
+        BorderMode mode,
+        [CallerArgumentExpression(nameof(mode))] string? paramName = null)
+    {
+        if (mode is not (BorderMode.Clamp or BorderMode.Reflect or BorderMode.Preserve))
+            throw new ArgumentOutOfRangeException(paramName, mode, "Unsupported border mode.");
+        return mode;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static int MapCoordinate(int coord, int length, BorderMode borderMode)
+    {
+        if ((uint)coord < (uint)length)
+            return coord;
+
+        if (borderMode == BorderMode.Clamp || length <= 1)
+            return coord < 0 ? 0 : length - 1;
+
+        int period = 2 * (length - 1);
+        int m = coord % period;
+        if (m < 0)
+            m += period;
+        return m >= length ? period - m : m;
+    }
+
+    internal static (int BandCount, PixelData[][]? Seams, PixelData[]? BottomTail, int TailStartRow) PrepareBands(
         PixelData[] pixels,
         int width,
         int height,
         int radius,
+        BorderMode borderMode,
         out int interiorStart,
         out int interiorRows,
         out int rowsPerBand,
         out int remainderRows)
     {
-        interiorStart = radius;
-        interiorRows = height - 2 * radius;
-        if (interiorRows <= 0 || width <= 2 * radius)
+        if (borderMode == BorderMode.Preserve)
         {
-            rowsPerBand = 0;
-            remainderRows = 0;
-            return (0, null);
+            interiorStart = radius;
+            interiorRows = height - 2 * radius;
+            if (interiorRows <= 0 || width <= 2 * radius)
+            {
+                rowsPerBand = 0;
+                remainderRows = 0;
+                return (0, null, null, height);
+            }
+        }
+        else
+        {
+            interiorStart = 0;
+            interiorRows = height;
+            if (interiorRows <= 0 || width <= 0)
+            {
+                rowsPerBand = 0;
+                remainderRows = 0;
+                return (0, null, null, height);
+            }
         }
 
         int bandCount;
@@ -43,46 +84,62 @@ internal static class ConvolutionSimdHelper
         rowsPerBand = interiorRows / bandCount;
         remainderRows = interiorRows % bandCount;
 
-        if (bandCount <= 1)
-            return (1, null);
-
-        var seams = new PixelData[bandCount - 1][];
-        int seamRows = 2 * radius;
-        int seamElements = seamRows * width;
-        int cursor = interiorStart;
+        PixelData[][]? seams = null;
+        PixelData[]? bottomTail = null;
+        int tailStartRow = height;
 
         try
         {
-            for (int b = 0; b < bandCount - 1; b++)
+            if (bandCount > 1)
             {
-                int bandRows = rowsPerBand + (b < remainderRows ? 1 : 0);
-                int seamY = cursor + bandRows;
-                cursor = seamY;
+                seams = new PixelData[bandCount - 1][];
+                int seamRows = 2 * radius;
+                int seamElements = seamRows * width;
+                int cursor = interiorStart;
 
-                var rented = ArrayPool<PixelData>.Shared.Rent(seamElements);
-                pixels.AsSpan((seamY - radius) * width, seamElements).CopyTo(rented.AsSpan(0, seamElements));
-                seams[b] = rented;
+                for (int b = 0; b < bandCount - 1; b++)
+                {
+                    int bandRows = rowsPerBand + (b < remainderRows ? 1 : 0);
+                    int seamY = cursor + bandRows;
+                    cursor = seamY;
+
+                    var rented = ArrayPool<PixelData>.Shared.Rent(seamElements);
+                    pixels.AsSpan((seamY - radius) * width, seamElements).CopyTo(rented.AsSpan(0, seamElements));
+                    seams[b] = rented;
+                }
+            }
+
+            if (borderMode == BorderMode.Reflect)
+            {
+                int tailCount = Math.Min(radius + 1, height);
+                tailStartRow = height - tailCount;
+                int tailElements = tailCount * width;
+                bottomTail = ArrayPool<PixelData>.Shared.Rent(tailElements);
+                pixels.AsSpan(tailStartRow * width, tailElements).CopyTo(bottomTail.AsSpan(0, tailElements));
             }
         }
         catch
         {
-            ReturnSeams(seams);
+            ReturnBands(seams, bottomTail);
             throw;
         }
 
-        return (bandCount, seams);
+        return (bandCount, seams, bottomTail, tailStartRow);
     }
 
-    internal static void ReturnSeams(PixelData[][]? seams)
+    internal static void ReturnBands(PixelData[][]? seams, PixelData[]? bottomTail)
     {
-        if (seams == null)
-            return;
-
-        for (int i = 0; i < seams.Length; i++)
+        if (seams != null)
         {
-            if (seams[i] != null)
-                ArrayPool<PixelData>.Shared.Return(seams[i]);
+            for (int i = 0; i < seams.Length; i++)
+            {
+                if (seams[i] != null)
+                    ArrayPool<PixelData>.Shared.Return(seams[i]);
+            }
         }
+
+        if (bottomTail != null)
+            ArrayPool<PixelData>.Shared.Return(bottomTail);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -98,47 +155,61 @@ internal static class ConvolutionSimdHelper
     internal static ReadOnlySpan<PixelData> GetSourceRow(
         PixelData[] pixels,
         PixelData[][]? seams,
+        PixelData[]? bottomTail,
+        int tailStartRow,
         int width,
+        int height,
         int radius,
+        BorderMode borderMode,
         int bandIndex,
         int bandCount,
         int y0,
         int y1,
-        int srcY)
+        int srcY,
+        out int resolvedY)
     {
+        resolvedY = MapCoordinate(srcY, height, borderMode);
+
         if (seams != null)
         {
-            if (bandIndex > 0 && srcY < y0)
-                return seams[bandIndex - 1].AsSpan((srcY - (y0 - radius)) * width, width);
+            if (bandIndex > 0 && resolvedY < y0)
+                return seams[bandIndex - 1].AsSpan((resolvedY - (y0 - radius)) * width, width);
 
-            if (bandIndex < bandCount - 1 && srcY >= y1)
-                return seams[bandIndex].AsSpan((radius + (srcY - y1)) * width, width);
+            if (bandIndex < bandCount - 1 && resolvedY >= y1)
+                return seams[bandIndex].AsSpan((radius + (resolvedY - y1)) * width, width);
         }
 
-        return pixels.AsSpan(srcY * width, width);
+        if (bottomTail != null && resolvedY >= tailStartRow)
+            return bottomTail.AsSpan((resolvedY - tailStartRow) * width, width);
+
+        return pixels.AsSpan(resolvedY * width, width);
     }
 
-    public static void ApplyBoxBlur3x3(ImageBuffer imageBuffer)
+    public static void ApplyBoxBlur3x3(ImageBuffer imageBuffer, BorderMode borderMode = BorderMode.Clamp)
     {
         ArgumentNullException.ThrowIfNull(imageBuffer);
-        Apply3x3NeighborhoodFilter(imageBuffer, isEdgeDetection: false);
+        ValidateBorderMode(borderMode);
+        Apply3x3NeighborhoodFilter(imageBuffer, isEdgeDetection: false, borderMode);
     }
 
-    public static void ApplyEdgeDetection3x3(ImageBuffer imageBuffer)
+    public static void ApplyEdgeDetection3x3(ImageBuffer imageBuffer, BorderMode borderMode = BorderMode.Reflect)
     {
         ArgumentNullException.ThrowIfNull(imageBuffer);
-        Apply3x3NeighborhoodFilter(imageBuffer, isEdgeDetection: true);
+        ValidateBorderMode(borderMode);
+        Apply3x3NeighborhoodFilter(imageBuffer, isEdgeDetection: true, borderMode);
     }
 
-    private static void Apply3x3NeighborhoodFilter(ImageBuffer imageBuffer, bool isEdgeDetection)
+    private static void Apply3x3NeighborhoodFilter(ImageBuffer imageBuffer, bool isEdgeDetection, BorderMode borderMode)
     {
         int width = imageBuffer.Width;
         int height = imageBuffer.Height;
         var pixels = imageBuffer.Pixels;
-        if (width < 3 || height < 3 || pixels.Length < width * height)
+        if (width <= 0 || height <= 0 || pixels.Length < width * height)
+            return;
+        if (borderMode == BorderMode.Preserve && (width < 3 || height < 3))
             return;
 
-        var (bandCount, seams) = PrepareBands(pixels, width, height, 1,
+        var (bandCount, seams, bottomTail, tailStartRow) = PrepareBands(pixels, width, height, 1, borderMode,
             out int interiorStart, out int interiorRows, out int rowsPerBand, out int remainderRows);
         if (bandCount == 0)
             return;
@@ -147,27 +218,28 @@ internal static class ConvolutionSimdHelper
         {
             if (bandCount == 1)
             {
-                Process3x3Band(pixels, null, width, bandIndex: 0, bandCount: 1, interiorStart, interiorStart + interiorRows, isEdgeDetection);
+                Process3x3Band(pixels, null, bottomTail, tailStartRow, width, height, borderMode, bandIndex: 0, bandCount: 1, interiorStart, interiorStart + interiorRows, isEdgeDetection);
             }
             else
             {
                 Parallel.For(0, bandCount, bandIndex =>
                 {
                     GetBandBounds(bandIndex, interiorStart, rowsPerBand, remainderRows, out int y0, out int y1);
-                    Process3x3Band(pixels, seams, width, bandIndex, bandCount, y0, y1, isEdgeDetection);
+                    Process3x3Band(pixels, seams, bottomTail, tailStartRow, width, height, borderMode, bandIndex, bandCount, y0, y1, isEdgeDetection);
                 });
             }
         }
         finally
         {
-            ReturnSeams(seams);
+            ReturnBands(seams, bottomTail);
         }
     }
 
-    public static void ApplySeparableGaussianBlur(ImageBuffer imageBuffer, float[] kernel1D)
+    public static void ApplySeparableGaussianBlur(ImageBuffer imageBuffer, float[] kernel1D, BorderMode borderMode = BorderMode.Clamp)
     {
         ArgumentNullException.ThrowIfNull(imageBuffer);
         ArgumentNullException.ThrowIfNull(kernel1D);
+        ValidateBorderMode(borderMode);
 
         int width = imageBuffer.Width;
         int height = imageBuffer.Height;
@@ -175,10 +247,12 @@ internal static class ConvolutionSimdHelper
         int radius = kernelSize / 2;
         var pixels = imageBuffer.Pixels;
 
-        if (width < kernelSize || height < kernelSize || pixels.Length < width * height || radius == 0 || (kernelSize & 1) == 0)
+        if (width <= 0 || height <= 0 || pixels.Length < width * height || radius == 0 || (kernelSize & 1) == 0)
+            return;
+        if (borderMode == BorderMode.Preserve && (width < kernelSize || height < kernelSize))
             return;
 
-        var (bandCount, seams) = PrepareBands(pixels, width, height, radius,
+        var (bandCount, seams, bottomTail, tailStartRow) = PrepareBands(pixels, width, height, radius, borderMode,
             out int interiorStart, out int interiorRows, out int rowsPerBand, out int remainderRows);
         if (bandCount == 0)
             return;
@@ -187,30 +261,31 @@ internal static class ConvolutionSimdHelper
         {
             if (bandCount == 1)
             {
-                ProcessGaussianBand(pixels, null, width, kernelSize, radius, kernel1D, 0, 1, interiorStart, interiorStart + interiorRows);
+                ProcessGaussianBand(pixels, null, bottomTail, tailStartRow, width, height, kernelSize, radius, kernel1D, borderMode, 0, 1, interiorStart, interiorStart + interiorRows);
             }
             else
             {
                 Parallel.For(0, bandCount, bandIndex =>
                 {
                     GetBandBounds(bandIndex, interiorStart, rowsPerBand, remainderRows, out int y0, out int y1);
-                    ProcessGaussianBand(pixels, seams, width, kernelSize, radius, kernel1D, bandIndex, bandCount, y0, y1);
+                    ProcessGaussianBand(pixels, seams, bottomTail, tailStartRow, width, height, kernelSize, radius, kernel1D, borderMode, bandIndex, bandCount, y0, y1);
                 });
             }
         }
         finally
         {
-            ReturnSeams(seams);
+            ReturnBands(seams, bottomTail);
         }
     }
 
-    public static void ApplySeparableGaussianBlur(ImageBuffer imageBuffer, ReadOnlySpan<float> kernel1D) =>
-        ApplySeparableGaussianBlur(imageBuffer, kernel1D.ToArray());
+    public static void ApplySeparableGaussianBlur(ImageBuffer imageBuffer, ReadOnlySpan<float> kernel1D, BorderMode borderMode = BorderMode.Clamp) =>
+        ApplySeparableGaussianBlur(imageBuffer, kernel1D.ToArray(), borderMode);
 
-    public static void ApplyUnsharpMask(ImageBuffer imageBuffer, float[] kernel1D, float amount, int threshold)
+    public static void ApplyUnsharpMask(ImageBuffer imageBuffer, float[] kernel1D, float amount, int threshold, BorderMode borderMode = BorderMode.Clamp)
     {
         ArgumentNullException.ThrowIfNull(imageBuffer);
         ArgumentNullException.ThrowIfNull(kernel1D);
+        ValidateBorderMode(borderMode);
 
         if (amount == 0.0f)
             return;
@@ -221,10 +296,12 @@ internal static class ConvolutionSimdHelper
         int radius = kernelSize / 2;
         var pixels = imageBuffer.Pixels;
 
-        if (width < kernelSize || height < kernelSize || pixels.Length < width * height || radius == 0 || (kernelSize & 1) == 0)
+        if (width <= 0 || height <= 0 || pixels.Length < width * height || radius == 0 || (kernelSize & 1) == 0)
+            return;
+        if (borderMode == BorderMode.Preserve && (width < kernelSize || height < kernelSize))
             return;
 
-        var (bandCount, seams) = PrepareBands(pixels, width, height, radius,
+        var (bandCount, seams, bottomTail, tailStartRow) = PrepareBands(pixels, width, height, radius, borderMode,
             out int interiorStart, out int interiorRows, out int rowsPerBand, out int remainderRows);
         if (bandCount == 0)
             return;
@@ -233,33 +310,38 @@ internal static class ConvolutionSimdHelper
         {
             if (bandCount == 1)
             {
-                ProcessUnsharpBand(pixels, null, width, kernelSize, radius, kernel1D, amount, threshold, 0, 1, interiorStart, interiorStart + interiorRows);
+                ProcessUnsharpBand(pixels, null, bottomTail, tailStartRow, width, height, kernelSize, radius, kernel1D, amount, threshold, borderMode, 0, 1, interiorStart, interiorStart + interiorRows);
             }
             else
             {
                 Parallel.For(0, bandCount, bandIndex =>
                 {
                     GetBandBounds(bandIndex, interiorStart, rowsPerBand, remainderRows, out int y0, out int y1);
-                    ProcessUnsharpBand(pixels, seams, width, kernelSize, radius, kernel1D, amount, threshold, bandIndex, bandCount, y0, y1);
+                    ProcessUnsharpBand(pixels, seams, bottomTail, tailStartRow, width, height, kernelSize, radius, kernel1D, amount, threshold, borderMode, bandIndex, bandCount, y0, y1);
                 });
             }
         }
         finally
         {
-            ReturnSeams(seams);
+            ReturnBands(seams, bottomTail);
         }
     }
 
     private static void Process3x3Band(
         PixelData[] pixels,
         PixelData[][]? seams,
+        PixelData[]? bottomTail,
+        int tailStartRow,
         int width,
+        int height,
+        BorderMode borderMode,
         int bandIndex,
         int bandCount,
         int y0,
         int y1,
         bool isEdgeDetection)
     {
+        bool includeBorders = borderMode != BorderMode.Preserve;
         int rowUshorts = width * 4;
         ushort[] ring = ArrayPool<ushort>.Shared.Rent(rowUshorts * 3);
         try
@@ -268,18 +350,18 @@ internal static class ConvolutionSimdHelper
             var h1 = ring.AsSpan(rowUshorts, rowUshorts);
             var h2 = ring.AsSpan(rowUshorts * 2, rowUshorts);
 
-            ComputeHorizontalSum3(GetSourceRow(pixels, seams, width, 1, bandIndex, bandCount, y0, y1, y0 - 1), h0, width);
-            ComputeHorizontalSum3(GetSourceRow(pixels, seams, width, 1, bandIndex, bandCount, y0, y1, y0), h1, width);
+            ComputeHorizontalSum3(GetSourceRow(pixels, seams, bottomTail, tailStartRow, width, height, 1, borderMode, bandIndex, bandCount, y0, y1, y0 - 1, out _), h0, width, borderMode);
+            ComputeHorizontalSum3(GetSourceRow(pixels, seams, bottomTail, tailStartRow, width, height, 1, borderMode, bandIndex, bandCount, y0, y1, y0, out _), h1, width, borderMode);
 
             for (int y = y0; y < y1; y++)
             {
-                ComputeHorizontalSum3(GetSourceRow(pixels, seams, width, 1, bandIndex, bandCount, y0, y1, y + 1), h2, width);
+                ComputeHorizontalSum3(GetSourceRow(pixels, seams, bottomTail, tailStartRow, width, height, 1, borderMode, bandIndex, bandCount, y0, y1, y + 1, out _), h2, width, borderMode);
                 var dstRow = pixels.AsSpan(y * width, width);
 
                 if (isEdgeDetection)
-                    CombineEdgeRow(h0, h1, h2, dstRow, width);
+                    CombineEdgeRow(h0, h1, h2, dstRow, width, includeBorders);
                 else
-                    CombineBoxBlurRow(h0, h1, h2, dstRow, width);
+                    CombineBoxBlurRow(h0, h1, h2, dstRow, width, includeBorders);
 
                 var tmp = h0;
                 h0 = h1;
@@ -293,11 +375,18 @@ internal static class ConvolutionSimdHelper
         }
     }
 
-    private static void ComputeHorizontalSum3(ReadOnlySpan<PixelData> srcRow, Span<ushort> dstUshorts, int width)
+    private static void ComputeHorizontalSum3(ReadOnlySpan<PixelData> srcRow, Span<ushort> dstUshorts, int width, BorderMode borderMode)
     {
         ReadOnlySpan<byte> srcBytes = MemoryMarshal.AsBytes(srcRow);
         ref byte srcRef = ref MemoryMarshal.GetReference(srcBytes);
         ref ushort dstRef = ref MemoryMarshal.GetReference(dstUshorts);
+
+        if (borderMode != BorderMode.Preserve)
+        {
+            WriteHorizontalSum3BorderPixel(ref srcRef, ref dstRef, 0, width, borderMode);
+            if (width > 1)
+                WriteHorizontalSum3BorderPixel(ref srcRef, ref dstRef, width - 1, width, borderMode);
+        }
 
         int x = 1;
         int end = width - 1;
@@ -338,12 +427,30 @@ internal static class ConvolutionSimdHelper
         }
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void WriteHorizontalSum3BorderPixel(
+        ref byte srcRef,
+        ref ushort dstRef,
+        int x,
+        int width,
+        BorderMode borderMode)
+    {
+        int bl = MapCoordinate(x - 1, width, borderMode) * 4;
+        int bm = x * 4;
+        int br = MapCoordinate(x + 1, width, borderMode) * 4;
+        int u = x * 4;
+        Unsafe.Add(ref dstRef, u) = (ushort)(Unsafe.Add(ref srcRef, bl) + Unsafe.Add(ref srcRef, bm) + Unsafe.Add(ref srcRef, br));
+        Unsafe.Add(ref dstRef, u + 1) = (ushort)(Unsafe.Add(ref srcRef, bl + 1) + Unsafe.Add(ref srcRef, bm + 1) + Unsafe.Add(ref srcRef, br + 1));
+        Unsafe.Add(ref dstRef, u + 2) = (ushort)(Unsafe.Add(ref srcRef, bl + 2) + Unsafe.Add(ref srcRef, bm + 2) + Unsafe.Add(ref srcRef, br + 2));
+    }
+
     private static void CombineBoxBlurRow(
         ReadOnlySpan<ushort> h0,
         ReadOnlySpan<ushort> h1,
         ReadOnlySpan<ushort> h2,
         Span<PixelData> rowPixels,
-        int width)
+        int width,
+        bool includeBorders)
     {
         ref ushort r0 = ref MemoryMarshal.GetReference(h0);
         ref ushort r1 = ref MemoryMarshal.GetReference(h1);
@@ -351,8 +458,8 @@ internal static class ConvolutionSimdHelper
         Span<byte> dstBytes = MemoryMarshal.AsBytes(rowPixels);
         ref byte dstRef = ref MemoryMarshal.GetReference(dstBytes);
 
-        int x = 1;
-        int end = width - 1;
+        int x = includeBorders ? 0 : 1;
+        int end = includeBorders ? width : width - 1;
 
         if (Avx512BW.IsSupported && BitConverter.IsLittleEndian && end - x >= 8)
         {
@@ -411,7 +518,8 @@ internal static class ConvolutionSimdHelper
         ReadOnlySpan<ushort> h1,
         ReadOnlySpan<ushort> h2,
         Span<PixelData> rowPixels,
-        int width)
+        int width,
+        bool includeBorders)
     {
         ref ushort r0 = ref MemoryMarshal.GetReference(h0);
         ref ushort r1 = ref MemoryMarshal.GetReference(h1);
@@ -419,8 +527,8 @@ internal static class ConvolutionSimdHelper
         Span<byte> dstBytes = MemoryMarshal.AsBytes(rowPixels);
         ref byte dstRef = ref MemoryMarshal.GetReference(dstBytes);
 
-        int x = 1;
-        int end = width - 1;
+        int x = includeBorders ? 0 : 1;
+        int end = includeBorders ? width : width - 1;
 
         if (Avx512BW.IsSupported && BitConverter.IsLittleEndian && end - x >= 8)
         {
@@ -481,16 +589,21 @@ internal static class ConvolutionSimdHelper
     private static void ProcessGaussianBand(
         PixelData[] pixels,
         PixelData[][]? seams,
+        PixelData[]? bottomTail,
+        int tailStartRow,
         int width,
+        int height,
         int kernelSize,
         int radius,
         float[] kernel1D,
+        BorderMode borderMode,
         int bandIndex,
         int bandCount,
         int y0,
         int y1)
     {
         const int MaxStripWidth = 1024;
+        bool includeBorders = borderMode != BorderMode.Preserve;
         int rowFloats = width * 4;
 
         if (kernelSize * rowFloats <= 65_536)
@@ -503,17 +616,19 @@ internal static class ConvolutionSimdHelper
                 for (int i = 0; i < kernelSize - 1; i++)
                 {
                     int srcY = y0 - radius + i;
-                    var srcRow = GetSourceRow(pixels, seams, width, radius, bandIndex, bandCount, y0, y1, srcY);
-                    HorizontalGaussianRow(srcRow, ring.AsSpan(i * rowStride, rowFloats), width, radius, kernel1D);
+                    var srcRow = GetSourceRow(pixels, seams, bottomTail, tailStartRow, width, height, radius, borderMode, bandIndex, bandCount, y0, y1, srcY, out _);
+                    HorizontalGaussianRow(srcRow, ring.AsSpan(i * rowStride, rowFloats), width, radius, kernel1D, borderMode);
                 }
 
                 int nextSlot = kernelSize - 1;
                 int centerSlot = radius;
+                int outXStart = includeBorders ? 0 : radius;
+                int outCount = includeBorders ? width : width - 2 * radius;
 
                 for (int y = y0; y < y1; y++)
                 {
-                    var srcRow = GetSourceRow(pixels, seams, width, radius, bandIndex, bandCount, y0, y1, y + radius);
-                    HorizontalGaussianRow(srcRow, ring.AsSpan(nextSlot * rowStride, rowFloats), width, radius, kernel1D);
+                    var srcRow = GetSourceRow(pixels, seams, bottomTail, tailStartRow, width, height, radius, borderMode, bandIndex, bandCount, y0, y1, y + radius, out _);
+                    HorizontalGaussianRow(srcRow, ring.AsSpan(nextSlot * rowStride, rowFloats), width, radius, kernel1D, borderMode);
 
                     VerticalGaussianRow(
                         ring,
@@ -522,8 +637,9 @@ internal static class ConvolutionSimdHelper
                         centerSlot,
                         radius,
                         kernel1D,
-                        pixels.AsSpan(y * width, width),
-                        width);
+                        pixels.AsSpan(y * width + outXStart, outCount),
+                        outXStart,
+                        outCount);
 
                     nextSlot++;
                     if (nextSlot == kernelSize)
@@ -547,7 +663,9 @@ internal static class ConvolutionSimdHelper
         int maxRowFloats = maxTempLen * 4;
         int maxRowStride = maxRowFloats + 16;
         int bandRows = y1 - y0;
-        bool needsHalos = width - 2 * radius > stripWidth;
+        int xLoopStart = includeBorders ? 0 : radius;
+        int xLoopEnd = includeBorders ? width : width - radius;
+        bool needsHalos = (xLoopEnd - xLoopStart) > stripWidth;
         int haloLen = needsHalos ? bandRows * radius : 0;
 
         float[]? tiledRing = null;
@@ -563,15 +681,15 @@ internal static class ConvolutionSimdHelper
                 curLeftHaloArr = ArrayPool<PixelData>.Shared.Rent(haloLen);
                 nextLeftHaloArr = ArrayPool<PixelData>.Shared.Rent(haloLen);
             }
-            for (int xStart = radius; xStart < width - radius; xStart += stripWidth)
+            for (int xStart = xLoopStart; xStart < xLoopEnd; xStart += stripWidth)
             {
-                int xEnd = Math.Min(xStart + stripWidth, width - radius);
+                int xEnd = Math.Min(xStart + stripWidth, xLoopEnd);
                 int stripLen = xEnd - xStart;
                 int tempLen = stripLen + 2 * radius;
                 int stripRowFloats = tempLen * 4;
                 int stripRowStride = (stripRowFloats & 255) == 0 ? stripRowFloats + 16 : stripRowFloats;
-                bool hasLeftHalo = xStart > radius;
-                bool hasNextStrip = xEnd < width - radius;
+                bool hasLeftHalo = xStart > xLoopStart;
+                bool hasNextStrip = xEnd < xLoopEnd;
 
                 Span<PixelData> tempRow = tempRowArr.AsSpan(0, tempLen);
                 Span<PixelData> curLeftHalo = curLeftHaloArr is not null ? curLeftHaloArr.AsSpan(0, haloLen) : default;
@@ -580,9 +698,9 @@ internal static class ConvolutionSimdHelper
                 for (int i = 0; i < kernelSize - 1; i++)
                 {
                     int srcY = y0 - radius + i;
-                    var srcRow = GetSourceRow(pixels, seams, width, radius, bandIndex, bandCount, y0, y1, srcY);
-                    FillStripTempRow(srcRow, srcY, y0, y1, xStart, stripLen, radius, hasLeftHalo, curLeftHalo, tempRow);
-                    HorizontalGaussianRow(tempRow, tiledRing.AsSpan(i * stripRowStride, stripRowFloats), tempLen, radius, kernel1D);
+                    var srcRow = GetSourceRow(pixels, seams, bottomTail, tailStartRow, width, height, radius, borderMode, bandIndex, bandCount, y0, y1, srcY, out int mappedY);
+                    FillStripTempRow(srcRow, mappedY, y0, y1, xStart, stripLen, width, radius, borderMode, hasLeftHalo, curLeftHalo, tempRow);
+                    HorizontalGaussianRow(tempRow, tiledRing.AsSpan(i * stripRowStride, stripRowFloats), tempLen, radius, kernel1D, BorderMode.Preserve);
                 }
 
                 int nextSlot = kernelSize - 1;
@@ -591,9 +709,9 @@ internal static class ConvolutionSimdHelper
                 for (int y = y0; y < y1; y++)
                 {
                     int srcY = y + radius;
-                    var srcRow = GetSourceRow(pixels, seams, width, radius, bandIndex, bandCount, y0, y1, srcY);
-                    FillStripTempRow(srcRow, srcY, y0, y1, xStart, stripLen, radius, hasLeftHalo, curLeftHalo, tempRow);
-                    HorizontalGaussianRow(tempRow, tiledRing.AsSpan(nextSlot * stripRowStride, stripRowFloats), tempLen, radius, kernel1D);
+                    var srcRow = GetSourceRow(pixels, seams, bottomTail, tailStartRow, width, height, radius, borderMode, bandIndex, bandCount, y0, y1, srcY, out int mappedY);
+                    FillStripTempRow(srcRow, mappedY, y0, y1, xStart, stripLen, width, radius, borderMode, hasLeftHalo, curLeftHalo, tempRow);
+                    HorizontalGaussianRow(tempRow, tiledRing.AsSpan(nextSlot * stripRowStride, stripRowFloats), tempLen, radius, kernel1D, BorderMode.Preserve);
 
                     if (hasNextStrip)
                     {
@@ -608,8 +726,9 @@ internal static class ConvolutionSimdHelper
                         centerSlot,
                         radius,
                         kernel1D,
-                        pixels.AsSpan(y * width + xStart - radius, tempLen),
-                        tempLen);
+                        pixels.AsSpan(y * width + xStart, stripLen),
+                        radius,
+                        stripLen);
 
                     nextSlot++;
                     if (nextSlot == kernelSize)
@@ -637,23 +756,48 @@ internal static class ConvolutionSimdHelper
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void FillStripTempRow(
+    internal static void FillStripTempRow(
         ReadOnlySpan<PixelData> srcRow,
-        int srcY,
+        int mappedY,
         int y0,
         int y1,
         int xStart,
         int stripLen,
+        int width,
         int radius,
+        BorderMode borderMode,
         bool hasLeftHalo,
         ReadOnlySpan<PixelData> curLeftHalo,
         Span<PixelData> tempRow)
     {
-        srcRow.Slice(xStart, stripLen + radius).CopyTo(tempRow.Slice(radius, stripLen + radius));
-        if (hasLeftHalo && srcY >= y0 && srcY < y1)
-            curLeftHalo.Slice((srcY - y0) * radius, radius).CopyTo(tempRow.Slice(0, radius));
+        if (xStart >= radius)
+        {
+            if (hasLeftHalo && mappedY >= y0 && mappedY < y1)
+                curLeftHalo.Slice((mappedY - y0) * radius, radius).CopyTo(tempRow.Slice(0, radius));
+            else
+                srcRow.Slice(xStart - radius, radius).CopyTo(tempRow.Slice(0, radius));
+        }
         else
-            srcRow.Slice(xStart - radius, radius).CopyTo(tempRow.Slice(0, radius));
+        {
+            for (int i = 0; i < radius; i++)
+                tempRow[i] = srcRow[MapCoordinate(xStart - radius + i, width, borderMode)];
+        }
+
+        srcRow.Slice(xStart, stripLen).CopyTo(tempRow.Slice(radius, stripLen));
+
+        int xEnd = xStart + stripLen;
+        int availRight = Math.Min(radius, width - xEnd);
+        if (availRight > 0)
+            srcRow.Slice(xEnd, availRight).CopyTo(tempRow.Slice(radius + stripLen, availRight));
+
+        for (int i = availRight; i < radius; i++)
+        {
+            int mx = MapCoordinate(xEnd + i, width, borderMode);
+            if (hasLeftHalo && mappedY >= y0 && mappedY < y1 && mx >= xStart - radius && mx < xStart)
+                tempRow[radius + stripLen + i] = curLeftHalo[(mappedY - y0) * radius + (mx - (xStart - radius))];
+            else
+                tempRow[radius + stripLen + i] = srcRow[mx];
+        }
     }
 
     private static void HorizontalGaussianRow(
@@ -661,13 +805,25 @@ internal static class ConvolutionSimdHelper
         Span<float> dstFloats,
         int width,
         int radius,
-        float[] kernel1D)
+        float[] kernel1D,
+        BorderMode borderMode)
     {
         ReadOnlySpan<byte> srcBytes = MemoryMarshal.AsBytes(srcRow);
         ref byte srcRef = ref MemoryMarshal.GetReference(srcBytes);
         ref float dstRef = ref MemoryMarshal.GetReference(dstFloats);
         ref float kRef = ref MemoryMarshal.GetArrayDataReference(kernel1D);
         float centerWeight = Unsafe.Add(ref kRef, radius);
+
+        if (borderMode != BorderMode.Preserve)
+        {
+            int leftEnd = Math.Min(radius, width);
+            for (int bx = 0; bx < leftEnd; bx++)
+                WriteHorizontalGaussianBorderPixel(ref srcRef, ref dstRef, ref kRef, bx, width, radius, centerWeight, borderMode);
+
+            int rightStart = Math.Max(radius, width - radius);
+            for (int bx = rightStart; bx < width; bx++)
+                WriteHorizontalGaussianBorderPixel(ref srcRef, ref dstRef, ref kRef, bx, width, radius, centerWeight, borderMode);
+        }
 
         int x = radius;
         int end = width - radius;
@@ -743,6 +899,37 @@ internal static class ConvolutionSimdHelper
         }
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void WriteHorizontalGaussianBorderPixel(
+        ref byte srcRef,
+        ref float dstRef,
+        ref float kRef,
+        int x,
+        int width,
+        int radius,
+        float centerWeight,
+        BorderMode borderMode)
+    {
+        int b = x * 4;
+        float sumR = Unsafe.Add(ref srcRef, b) * centerWeight;
+        float sumG = Unsafe.Add(ref srcRef, b + 1) * centerWeight;
+        float sumB = Unsafe.Add(ref srcRef, b + 2) * centerWeight;
+
+        for (int k = 1; k <= radius; k++)
+        {
+            float w = Unsafe.Add(ref kRef, radius + k);
+            int lb = MapCoordinate(x - k, width, borderMode) * 4;
+            int rb = MapCoordinate(x + k, width, borderMode) * 4;
+            sumR += (Unsafe.Add(ref srcRef, lb) + Unsafe.Add(ref srcRef, rb)) * w;
+            sumG += (Unsafe.Add(ref srcRef, lb + 1) + Unsafe.Add(ref srcRef, rb + 1)) * w;
+            sumB += (Unsafe.Add(ref srcRef, lb + 2) + Unsafe.Add(ref srcRef, rb + 2)) * w;
+        }
+
+        Unsafe.Add(ref dstRef, b) = sumR;
+        Unsafe.Add(ref dstRef, b + 1) = sumG;
+        Unsafe.Add(ref dstRef, b + 2) = sumB;
+    }
+
     private static void VerticalGaussianRow(
         float[] ring,
         int rowStride,
@@ -750,14 +937,16 @@ internal static class ConvolutionSimdHelper
         int centerSlot,
         int radius,
         float[] kernel1D,
-        Span<PixelData> rowPixels,
-        int width)
+        Span<PixelData> dstPixels,
+        int ringXStart,
+        int count)
     {
-        Span<byte> dstBytes = MemoryMarshal.AsBytes(rowPixels);
+        Span<byte> dstBytes = MemoryMarshal.AsBytes(dstPixels);
         ref byte dstRef = ref MemoryMarshal.GetReference(dstBytes);
         ref float ringBase = ref MemoryMarshal.GetArrayDataReference(ring);
         int centerRowOffset = centerSlot * rowStride;
         float centerWeight = kernel1D[radius];
+        int ringBaseX = ringXStart * 4;
 
         const int MaxStackRadius = 128;
         int[]? rentedOffsets = radius > MaxStackRadius ? ArrayPool<int>.Shared.Rent(radius * 2) : null;
@@ -779,8 +968,8 @@ internal static class ConvolutionSimdHelper
             ref int upRef = ref MemoryMarshal.GetReference(upOffsets);
             ref int dnRef = ref MemoryMarshal.GetReference(dnOffsets);
 
-            int x = radius;
-            int end = width - radius;
+            int x = 0;
+            int end = count;
 
             if (Avx512F.IsSupported && BitConverter.IsLittleEndian && end - x >= 4)
             {
@@ -793,7 +982,8 @@ internal static class ConvolutionSimdHelper
 
                 for (; x <= simdEnd; x += 4)
                 {
-                    int fOff = x * 4;
+                    int dOff = x * 4;
+                    int fOff = ringBaseX + dOff;
                     Vector512<float> acc = Vector512.LoadUnsafe(ref ringBase, (nuint)(centerRowOffset + fOff)) * cw;
 
                     for (int k = 0; k < radius; k++)
@@ -808,8 +998,8 @@ internal static class ConvolutionSimdHelper
                     Vector512<uint> ints = Avx512F.ConvertToVector512Int32WithTruncation(acc).AsUInt32();
                     Vector256<ushort> u16 = Vector512.Narrow(ints, ints).GetLower();
                     Vector128<byte> packed = Vector256.Narrow(u16, u16).GetLower();
-                    Vector128<byte> orig = Vector128.LoadUnsafe(ref dstRef, (nuint)fOff);
-                    ((packed & rgbMask) | (orig & aMask)).StoreUnsafe(ref dstRef, (nuint)fOff);
+                    Vector128<byte> orig = Vector128.LoadUnsafe(ref dstRef, (nuint)dOff);
+                    ((packed & rgbMask) | (orig & aMask)).StoreUnsafe(ref dstRef, (nuint)dOff);
                 }
             }
 
@@ -823,7 +1013,8 @@ internal static class ConvolutionSimdHelper
 
                 for (; x <= simdEnd; x += 2)
                 {
-                    int fOff = x * 4;
+                    int dOff = x * 4;
+                    int fOff = ringBaseX + dOff;
                     Vector256<float> acc = Vector256.LoadUnsafe(ref ringBase, (nuint)(centerRowOffset + fOff)) * cw;
 
                     for (int k = 0; k < radius; k++)
@@ -841,14 +1032,15 @@ internal static class ConvolutionSimdHelper
                     Vector128<byte> bytes = Vector128.Narrow(u16, u16);
 
                     ulong packed2Px = bytes.AsUInt64().GetElement(0);
-                    ref ulong pxOut2 = ref Unsafe.As<byte, ulong>(ref Unsafe.Add(ref dstRef, fOff));
+                    ref ulong pxOut2 = ref Unsafe.As<byte, ulong>(ref Unsafe.Add(ref dstRef, dOff));
                     pxOut2 = (packed2Px & 0x00FFFFFF_00FFFFFFul) | (pxOut2 & 0xFF000000_FF000000ul);
                 }
             }
 
             for (; x < end; x++)
             {
-                int fOff = x * 4;
+                int dOff = x * 4;
+                int fOff = ringBaseX + dOff;
                 float sumR = Unsafe.Add(ref ringBase, centerRowOffset + fOff) * centerWeight;
                 float sumG = Unsafe.Add(ref ringBase, centerRowOffset + fOff + 1) * centerWeight;
                 float sumB = Unsafe.Add(ref ringBase, centerRowOffset + fOff + 2) * centerWeight;
@@ -857,15 +1049,15 @@ internal static class ConvolutionSimdHelper
                 {
                     float w = Unsafe.Add(ref kRef, radius + 1 + k);
                     int uOff = Unsafe.Add(ref upRef, k) + fOff;
-                    int dOff = Unsafe.Add(ref dnRef, k) + fOff;
-                    sumR += (Unsafe.Add(ref ringBase, uOff) + Unsafe.Add(ref ringBase, dOff)) * w;
-                    sumG += (Unsafe.Add(ref ringBase, uOff + 1) + Unsafe.Add(ref ringBase, dOff + 1)) * w;
-                    sumB += (Unsafe.Add(ref ringBase, uOff + 2) + Unsafe.Add(ref ringBase, dOff + 2)) * w;
+                    int dnOff = Unsafe.Add(ref dnRef, k) + fOff;
+                    sumR += (Unsafe.Add(ref ringBase, uOff) + Unsafe.Add(ref ringBase, dnOff)) * w;
+                    sumG += (Unsafe.Add(ref ringBase, uOff + 1) + Unsafe.Add(ref ringBase, dnOff + 1)) * w;
+                    sumB += (Unsafe.Add(ref ringBase, uOff + 2) + Unsafe.Add(ref ringBase, dnOff + 2)) * w;
                 }
 
-                Unsafe.Add(ref dstRef, fOff) = (byte)Math.Clamp(sumR, 0.0f, 255.0f);
-                Unsafe.Add(ref dstRef, fOff + 1) = (byte)Math.Clamp(sumG, 0.0f, 255.0f);
-                Unsafe.Add(ref dstRef, fOff + 2) = (byte)Math.Clamp(sumB, 0.0f, 255.0f);
+                Unsafe.Add(ref dstRef, dOff) = (byte)Math.Clamp(sumR, 0.0f, 255.0f);
+                Unsafe.Add(ref dstRef, dOff + 1) = (byte)Math.Clamp(sumG, 0.0f, 255.0f);
+                Unsafe.Add(ref dstRef, dOff + 2) = (byte)Math.Clamp(sumB, 0.0f, 255.0f);
             }
         }
         finally
@@ -878,18 +1070,23 @@ internal static class ConvolutionSimdHelper
     private static void ProcessUnsharpBand(
         PixelData[] pixels,
         PixelData[][]? seams,
+        PixelData[]? bottomTail,
+        int tailStartRow,
         int width,
+        int height,
         int kernelSize,
         int radius,
         float[] kernel1D,
         float amount,
         int threshold,
+        BorderMode borderMode,
         int bandIndex,
         int bandCount,
         int y0,
         int y1)
     {
         const int MaxStripWidth = 1024;
+        bool includeBorders = borderMode != BorderMode.Preserve;
         int rowFloats = width * 4;
 
         if (kernelSize * rowFloats <= 65_536)
@@ -901,17 +1098,19 @@ internal static class ConvolutionSimdHelper
                 for (int i = 0; i < kernelSize - 1; i++)
                 {
                     int srcY = y0 - radius + i;
-                    var srcRow = GetSourceRow(pixels, seams, width, radius, bandIndex, bandCount, y0, y1, srcY);
-                    HorizontalGaussianRow(srcRow, ring.AsSpan(i * rowStride, rowFloats), width, radius, kernel1D);
+                    var srcRow = GetSourceRow(pixels, seams, bottomTail, tailStartRow, width, height, radius, borderMode, bandIndex, bandCount, y0, y1, srcY, out _);
+                    HorizontalGaussianRow(srcRow, ring.AsSpan(i * rowStride, rowFloats), width, radius, kernel1D, borderMode);
                 }
 
                 int nextSlot = kernelSize - 1;
                 int centerSlot = radius;
+                int outXStart = includeBorders ? 0 : radius;
+                int outCount = includeBorders ? width : width - 2 * radius;
 
                 for (int y = y0; y < y1; y++)
                 {
-                    var srcRow = GetSourceRow(pixels, seams, width, radius, bandIndex, bandCount, y0, y1, y + radius);
-                    HorizontalGaussianRow(srcRow, ring.AsSpan(nextSlot * rowStride, rowFloats), width, radius, kernel1D);
+                    var srcRow = GetSourceRow(pixels, seams, bottomTail, tailStartRow, width, height, radius, borderMode, bandIndex, bandCount, y0, y1, y + radius, out _);
+                    HorizontalGaussianRow(srcRow, ring.AsSpan(nextSlot * rowStride, rowFloats), width, radius, kernel1D, borderMode);
 
                     VerticalUnsharpRow(
                         ring,
@@ -922,8 +1121,9 @@ internal static class ConvolutionSimdHelper
                         kernel1D,
                         amount,
                         threshold,
-                        pixels.AsSpan(y * width, width),
-                        width);
+                        pixels.AsSpan(y * width + outXStart, outCount),
+                        outXStart,
+                        outCount);
 
                     nextSlot++;
                     if (nextSlot == kernelSize)
@@ -947,7 +1147,9 @@ internal static class ConvolutionSimdHelper
         int maxRowFloats = maxTempLen * 4;
         int maxRowStride = maxRowFloats + 16;
         int bandRows = y1 - y0;
-        bool needsHalos = width - 2 * radius > stripWidth;
+        int xLoopStart = includeBorders ? 0 : radius;
+        int xLoopEnd = includeBorders ? width : width - radius;
+        bool needsHalos = (xLoopEnd - xLoopStart) > stripWidth;
         int haloLen = needsHalos ? bandRows * radius : 0;
 
         float[]? tiledRing = null;
@@ -964,15 +1166,15 @@ internal static class ConvolutionSimdHelper
                 nextLeftHaloArr = ArrayPool<PixelData>.Shared.Rent(haloLen);
             }
 
-            for (int xStart = radius; xStart < width - radius; xStart += stripWidth)
+            for (int xStart = xLoopStart; xStart < xLoopEnd; xStart += stripWidth)
             {
-                int xEnd = Math.Min(xStart + stripWidth, width - radius);
+                int xEnd = Math.Min(xStart + stripWidth, xLoopEnd);
                 int stripLen = xEnd - xStart;
                 int tempLen = stripLen + 2 * radius;
                 int stripRowFloats = tempLen * 4;
                 int stripRowStride = (stripRowFloats & 255) == 0 ? stripRowFloats + 16 : stripRowFloats;
-                bool hasLeftHalo = xStart > radius;
-                bool hasNextStrip = xEnd < width - radius;
+                bool hasLeftHalo = xStart > xLoopStart;
+                bool hasNextStrip = xEnd < xLoopEnd;
 
                 Span<PixelData> tempRow = tempRowArr.AsSpan(0, tempLen);
                 Span<PixelData> curLeftHalo = curLeftHaloArr is not null ? curLeftHaloArr.AsSpan(0, haloLen) : default;
@@ -981,9 +1183,9 @@ internal static class ConvolutionSimdHelper
                 for (int i = 0; i < kernelSize - 1; i++)
                 {
                     int srcY = y0 - radius + i;
-                    var srcRow = GetSourceRow(pixels, seams, width, radius, bandIndex, bandCount, y0, y1, srcY);
-                    FillStripTempRow(srcRow, srcY, y0, y1, xStart, stripLen, radius, hasLeftHalo, curLeftHalo, tempRow);
-                    HorizontalGaussianRow(tempRow, tiledRing.AsSpan(i * stripRowStride, stripRowFloats), tempLen, radius, kernel1D);
+                    var srcRow = GetSourceRow(pixels, seams, bottomTail, tailStartRow, width, height, radius, borderMode, bandIndex, bandCount, y0, y1, srcY, out int mappedY);
+                    FillStripTempRow(srcRow, mappedY, y0, y1, xStart, stripLen, width, radius, borderMode, hasLeftHalo, curLeftHalo, tempRow);
+                    HorizontalGaussianRow(tempRow, tiledRing.AsSpan(i * stripRowStride, stripRowFloats), tempLen, radius, kernel1D, BorderMode.Preserve);
                 }
 
                 int nextSlot = kernelSize - 1;
@@ -992,9 +1194,9 @@ internal static class ConvolutionSimdHelper
                 for (int y = y0; y < y1; y++)
                 {
                     int srcY = y + radius;
-                    var srcRow = GetSourceRow(pixels, seams, width, radius, bandIndex, bandCount, y0, y1, srcY);
-                    FillStripTempRow(srcRow, srcY, y0, y1, xStart, stripLen, radius, hasLeftHalo, curLeftHalo, tempRow);
-                    HorizontalGaussianRow(tempRow, tiledRing.AsSpan(nextSlot * stripRowStride, stripRowFloats), tempLen, radius, kernel1D);
+                    var srcRow = GetSourceRow(pixels, seams, bottomTail, tailStartRow, width, height, radius, borderMode, bandIndex, bandCount, y0, y1, srcY, out int mappedY);
+                    FillStripTempRow(srcRow, mappedY, y0, y1, xStart, stripLen, width, radius, borderMode, hasLeftHalo, curLeftHalo, tempRow);
+                    HorizontalGaussianRow(tempRow, tiledRing.AsSpan(nextSlot * stripRowStride, stripRowFloats), tempLen, radius, kernel1D, BorderMode.Preserve);
 
                     if (hasNextStrip)
                     {
@@ -1011,8 +1213,9 @@ internal static class ConvolutionSimdHelper
                         kernel1D,
                         amount,
                         threshold,
-                        pixels.AsSpan(y * width + xStart - radius, tempLen),
-                        tempLen);
+                        pixels.AsSpan(y * width + xStart, stripLen),
+                        radius,
+                        stripLen);
 
                     nextSlot++;
                     if (nextSlot == kernelSize)
@@ -1044,17 +1247,19 @@ internal static class ConvolutionSimdHelper
         float[] kernel1D,
         float amount,
         int threshold,
-        Span<PixelData> rowPixels,
-        int width)
+        Span<PixelData> dstPixels,
+        int ringXStart,
+        int count)
     {
         const int MaxStackRadius = 128;
 
-        Span<byte> dstBytes = MemoryMarshal.AsBytes(rowPixels);
+        Span<byte> dstBytes = MemoryMarshal.AsBytes(dstPixels);
         ref byte dstRef = ref MemoryMarshal.GetReference(dstBytes);
         ref float ringBase = ref MemoryMarshal.GetArrayDataReference(ring);
         ref float kRef = ref MemoryMarshal.GetArrayDataReference(kernel1D);
         int centerRowOffset = centerSlot * rowStride;
         float centerWeight = Unsafe.Add(ref kRef, radius);
+        int ringBaseX = ringXStart * 4;
 
         int[]? pooledOffsets = radius > MaxStackRadius ? ArrayPool<int>.Shared.Rent(radius * 2) : null;
         try
@@ -1074,8 +1279,8 @@ internal static class ConvolutionSimdHelper
                 Unsafe.Add(ref dnRef, k - 1) = dnSlot * rowStride;
             }
 
-            int x = radius;
-            int end = width - radius;
+            int x = 0;
+            int end = count;
             bool hasThreshold = threshold > 0;
             float thresholdF = threshold;
 
@@ -1092,8 +1297,9 @@ internal static class ConvolutionSimdHelper
 
                 for (; x <= simdEnd; x += 4)
                 {
-                    int fOff = x * 4;
-                    Vector128<byte> origBytes = Vector128.LoadUnsafe(ref dstRef, (nuint)fOff);
+                    int dOff = x * 4;
+                    int fOff = ringBaseX + dOff;
+                    Vector128<byte> origBytes = Vector128.LoadUnsafe(ref dstRef, (nuint)dOff);
                     Vector512<float> orig = Vector512.ConvertToSingle(Avx512F.ConvertToVector512Int32(origBytes));
                     Vector512<float> blurred = Vector512.LoadUnsafe(ref ringBase, (nuint)(centerRowOffset + fOff)) * cw;
 
@@ -1117,7 +1323,7 @@ internal static class ConvolutionSimdHelper
                     Vector512<uint> ints = Avx512F.ConvertToVector512Int32WithTruncation(outVec).AsUInt32();
                     Vector256<ushort> u16 = Vector512.Narrow(ints, ints).GetLower();
                     Vector128<byte> packed = Vector256.Narrow(u16, u16).GetLower();
-                    ((packed & rgbMask) | (origBytes & aMask)).StoreUnsafe(ref dstRef, (nuint)fOff);
+                    ((packed & rgbMask) | (origBytes & aMask)).StoreUnsafe(ref dstRef, (nuint)dOff);
                 }
             }
 
@@ -1132,8 +1338,9 @@ internal static class ConvolutionSimdHelper
 
                 for (; x <= simdEnd; x += 2)
                 {
-                    int fOff = x * 4;
-                    ulong orig2Px = Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref dstRef, fOff));
+                    int dOff = x * 4;
+                    int fOff = ringBaseX + dOff;
+                    ulong orig2Px = Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref dstRef, dOff));
                     Vector256<float> orig = Vector256.ConvertToSingle(Avx2.ConvertToVector256Int32(Vector128.CreateScalarUnsafe(orig2Px).AsByte()));
                     Vector256<float> blurred = Vector256.LoadUnsafe(ref ringBase, (nuint)(centerRowOffset + fOff)) * cw;
 
@@ -1159,14 +1366,15 @@ internal static class ConvolutionSimdHelper
                     Vector128<byte> bytes = Vector128.Narrow(u16, u16);
 
                     ulong packed2Px = bytes.AsUInt64().GetElement(0);
-                    ref ulong pxOut2 = ref Unsafe.As<byte, ulong>(ref Unsafe.Add(ref dstRef, fOff));
+                    ref ulong pxOut2 = ref Unsafe.As<byte, ulong>(ref Unsafe.Add(ref dstRef, dOff));
                     pxOut2 = (packed2Px & 0x00FFFFFF_00FFFFFFul) | (orig2Px & 0xFF000000_FF000000ul);
                 }
             }
 
             for (; x < end; x++)
             {
-                int fOff = x * 4;
+                int dOff = x * 4;
+                int fOff = ringBaseX + dOff;
                 float sumR = Unsafe.Add(ref ringBase, centerRowOffset + fOff) * centerWeight;
                 float sumG = Unsafe.Add(ref ringBase, centerRowOffset + fOff + 1) * centerWeight;
                 float sumB = Unsafe.Add(ref ringBase, centerRowOffset + fOff + 2) * centerWeight;
@@ -1175,15 +1383,15 @@ internal static class ConvolutionSimdHelper
                 {
                     float w = Unsafe.Add(ref kRef, radius + k);
                     int uOff = Unsafe.Add(ref upRef, k - 1) + fOff;
-                    int dOff = Unsafe.Add(ref dnRef, k - 1) + fOff;
-                    sumR += (Unsafe.Add(ref ringBase, uOff) + Unsafe.Add(ref ringBase, dOff)) * w;
-                    sumG += (Unsafe.Add(ref ringBase, uOff + 1) + Unsafe.Add(ref ringBase, dOff + 1)) * w;
-                    sumB += (Unsafe.Add(ref ringBase, uOff + 2) + Unsafe.Add(ref ringBase, dOff + 2)) * w;
+                    int dnOff = Unsafe.Add(ref dnRef, k - 1) + fOff;
+                    sumR += (Unsafe.Add(ref ringBase, uOff) + Unsafe.Add(ref ringBase, dnOff)) * w;
+                    sumG += (Unsafe.Add(ref ringBase, uOff + 1) + Unsafe.Add(ref ringBase, dnOff + 1)) * w;
+                    sumB += (Unsafe.Add(ref ringBase, uOff + 2) + Unsafe.Add(ref ringBase, dnOff + 2)) * w;
                 }
 
-                float origR = Unsafe.Add(ref dstRef, fOff);
-                float origG = Unsafe.Add(ref dstRef, fOff + 1);
-                float origB = Unsafe.Add(ref dstRef, fOff + 2);
+                float origR = Unsafe.Add(ref dstRef, dOff);
+                float origG = Unsafe.Add(ref dstRef, dOff + 1);
+                float origB = Unsafe.Add(ref dstRef, dOff + 2);
 
                 float diffR = origR - sumR;
                 float diffG = origG - sumG;
@@ -1196,9 +1404,9 @@ internal static class ConvolutionSimdHelper
                     if (Math.Abs(diffB) < thresholdF) diffB = 0.0f;
                 }
 
-                Unsafe.Add(ref dstRef, fOff) = (byte)Math.Clamp(origR + amount * diffR, 0.0f, 255.0f);
-                Unsafe.Add(ref dstRef, fOff + 1) = (byte)Math.Clamp(origG + amount * diffG, 0.0f, 255.0f);
-                Unsafe.Add(ref dstRef, fOff + 2) = (byte)Math.Clamp(origB + amount * diffB, 0.0f, 255.0f);
+                Unsafe.Add(ref dstRef, dOff) = (byte)Math.Clamp(origR + amount * diffR, 0.0f, 255.0f);
+                Unsafe.Add(ref dstRef, dOff + 1) = (byte)Math.Clamp(origG + amount * diffG, 0.0f, 255.0f);
+                Unsafe.Add(ref dstRef, dOff + 2) = (byte)Math.Clamp(origB + amount * diffB, 0.0f, 255.0f);
             }
         }
         finally
@@ -1208,17 +1416,20 @@ internal static class ConvolutionSimdHelper
         }
     }
 
-    public static void ApplySharpen3x3(ImageBuffer imageBuffer)
+    public static void ApplySharpen3x3(ImageBuffer imageBuffer, BorderMode borderMode = BorderMode.Clamp)
     {
         ArgumentNullException.ThrowIfNull(imageBuffer);
+        ValidateBorderMode(borderMode);
 
         int width = imageBuffer.Width;
         int height = imageBuffer.Height;
         var pixels = imageBuffer.Pixels;
-        if (width < 3 || height < 3 || pixels.Length < width * height)
+        if (width <= 0 || height <= 0 || pixels.Length < width * height)
+            return;
+        if (borderMode == BorderMode.Preserve && (width < 3 || height < 3))
             return;
 
-        var (bandCount, seams) = PrepareBands(pixels, width, height, 1,
+        var (bandCount, seams, bottomTail, tailStartRow) = PrepareBands(pixels, width, height, 1, borderMode,
             out int interiorStart, out int interiorRows, out int rowsPerBand, out int remainderRows);
         if (bandCount == 0)
             return;
@@ -1227,27 +1438,31 @@ internal static class ConvolutionSimdHelper
         {
             if (bandCount == 1)
             {
-                ProcessSharpenBand(pixels, null, width, bandIndex: 0, bandCount: 1, interiorStart, interiorStart + interiorRows);
+                ProcessSharpenBand(pixels, null, bottomTail, tailStartRow, width, height, borderMode, bandIndex: 0, bandCount: 1, interiorStart, interiorStart + interiorRows);
             }
             else
             {
                 Parallel.For(0, bandCount, bandIndex =>
                 {
                     GetBandBounds(bandIndex, interiorStart, rowsPerBand, remainderRows, out int y0, out int y1);
-                    ProcessSharpenBand(pixels, seams, width, bandIndex, bandCount, y0, y1);
+                    ProcessSharpenBand(pixels, seams, bottomTail, tailStartRow, width, height, borderMode, bandIndex, bandCount, y0, y1);
                 });
             }
         }
         finally
         {
-            ReturnSeams(seams);
+            ReturnBands(seams, bottomTail);
         }
     }
 
     private static void ProcessSharpenBand(
         PixelData[] pixels,
         PixelData[][]? seams,
+        PixelData[]? bottomTail,
+        int tailStartRow,
         int width,
+        int height,
+        BorderMode borderMode,
         int bandIndex,
         int bandCount,
         int y0,
@@ -1260,15 +1475,15 @@ internal static class ConvolutionSimdHelper
             var r1 = ring.AsSpan(width, width);
             var r2 = ring.AsSpan(width * 2, width);
 
-            GetSourceRow(pixels, seams, width, 1, bandIndex, bandCount, y0, y1, y0 - 1).CopyTo(r0);
-            GetSourceRow(pixels, seams, width, 1, bandIndex, bandCount, y0, y1, y0).CopyTo(r1);
+            GetSourceRow(pixels, seams, bottomTail, tailStartRow, width, height, 1, borderMode, bandIndex, bandCount, y0, y1, y0 - 1, out _).CopyTo(r0);
+            GetSourceRow(pixels, seams, bottomTail, tailStartRow, width, height, 1, borderMode, bandIndex, bandCount, y0, y1, y0, out _).CopyTo(r1);
 
             for (int y = y0; y < y1; y++)
             {
-                GetSourceRow(pixels, seams, width, 1, bandIndex, bandCount, y0, y1, y + 1).CopyTo(r2);
+                GetSourceRow(pixels, seams, bottomTail, tailStartRow, width, height, 1, borderMode, bandIndex, bandCount, y0, y1, y + 1, out _).CopyTo(r2);
                 var dstRow = pixels.AsSpan(y * width, width);
 
-                CombineSharpenRow(r0, r1, r2, dstRow, width);
+                CombineSharpenRow(r0, r1, r2, dstRow, width, borderMode);
 
                 var tmp = r0;
                 r0 = r1;
@@ -1287,12 +1502,20 @@ internal static class ConvolutionSimdHelper
         ReadOnlySpan<PixelData> midRow,
         ReadOnlySpan<PixelData> botRow,
         Span<PixelData> dstRow,
-        int width)
+        int width,
+        BorderMode borderMode)
     {
         ref byte topRef = ref MemoryMarshal.GetReference(MemoryMarshal.AsBytes(topRow));
         ref byte midRef = ref MemoryMarshal.GetReference(MemoryMarshal.AsBytes(midRow));
         ref byte botRef = ref MemoryMarshal.GetReference(MemoryMarshal.AsBytes(botRow));
         ref byte dstRef = ref MemoryMarshal.GetReference(MemoryMarshal.AsBytes(dstRow));
+
+        if (borderMode != BorderMode.Preserve)
+        {
+            WriteSharpenBorderPixel(ref topRef, ref midRef, ref botRef, ref dstRef, 0, width, borderMode);
+            if (width > 1)
+                WriteSharpenBorderPixel(ref topRef, ref midRef, ref botRef, ref dstRef, width - 1, width, borderMode);
+        }
 
         int x = 1;
         int end = width - 1;
@@ -1365,17 +1588,46 @@ internal static class ConvolutionSimdHelper
         }
     }
 
-    public static void ApplySobel3x3(ImageBuffer imageBuffer)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void WriteSharpenBorderPixel(
+        ref byte topRef,
+        ref byte midRef,
+        ref byte botRef,
+        ref byte dstRef,
+        int x,
+        int width,
+        BorderMode borderMode)
+    {
+        int u = x * 4;
+        int lu = MapCoordinate(x - 1, width, borderMode) * 4;
+        int ru = MapCoordinate(x + 1, width, borderMode) * 4;
+
+        int r = 5 * Unsafe.Add(ref midRef, u)
+              - (Unsafe.Add(ref topRef, u) + Unsafe.Add(ref botRef, u) + Unsafe.Add(ref midRef, lu) + Unsafe.Add(ref midRef, ru));
+        int g = 5 * Unsafe.Add(ref midRef, u + 1)
+              - (Unsafe.Add(ref topRef, u + 1) + Unsafe.Add(ref botRef, u + 1) + Unsafe.Add(ref midRef, lu + 1) + Unsafe.Add(ref midRef, ru + 1));
+        int b = 5 * Unsafe.Add(ref midRef, u + 2)
+              - (Unsafe.Add(ref topRef, u + 2) + Unsafe.Add(ref botRef, u + 2) + Unsafe.Add(ref midRef, lu + 2) + Unsafe.Add(ref midRef, ru + 2));
+
+        Unsafe.Add(ref dstRef, u) = (byte)Math.Clamp(r, 0, 255);
+        Unsafe.Add(ref dstRef, u + 1) = (byte)Math.Clamp(g, 0, 255);
+        Unsafe.Add(ref dstRef, u + 2) = (byte)Math.Clamp(b, 0, 255);
+    }
+
+    public static void ApplySobel3x3(ImageBuffer imageBuffer, BorderMode borderMode = BorderMode.Reflect)
     {
         ArgumentNullException.ThrowIfNull(imageBuffer);
+        ValidateBorderMode(borderMode);
 
         int width = imageBuffer.Width;
         int height = imageBuffer.Height;
         var pixels = imageBuffer.Pixels;
-        if (width < 3 || height < 3 || pixels.Length < width * height)
+        if (width <= 0 || height <= 0 || pixels.Length < width * height)
+            return;
+        if (borderMode == BorderMode.Preserve && (width < 3 || height < 3))
             return;
 
-        var (bandCount, seams) = PrepareBands(pixels, width, height, 1,
+        var (bandCount, seams, bottomTail, tailStartRow) = PrepareBands(pixels, width, height, 1, borderMode,
             out int interiorStart, out int interiorRows, out int rowsPerBand, out int remainderRows);
         if (bandCount == 0)
             return;
@@ -1384,27 +1636,31 @@ internal static class ConvolutionSimdHelper
         {
             if (bandCount == 1)
             {
-                ProcessSobelBand(pixels, null, width, bandIndex: 0, bandCount: 1, interiorStart, interiorStart + interiorRows);
+                ProcessSobelBand(pixels, null, bottomTail, tailStartRow, width, height, borderMode, bandIndex: 0, bandCount: 1, interiorStart, interiorStart + interiorRows);
             }
             else
             {
                 Parallel.For(0, bandCount, bandIndex =>
                 {
                     GetBandBounds(bandIndex, interiorStart, rowsPerBand, remainderRows, out int y0, out int y1);
-                    ProcessSobelBand(pixels, seams, width, bandIndex, bandCount, y0, y1);
+                    ProcessSobelBand(pixels, seams, bottomTail, tailStartRow, width, height, borderMode, bandIndex, bandCount, y0, y1);
                 });
             }
         }
         finally
         {
-            ReturnSeams(seams);
+            ReturnBands(seams, bottomTail);
         }
     }
 
     private static void ProcessSobelBand(
         PixelData[] pixels,
         PixelData[][]? seams,
+        PixelData[]? bottomTail,
+        int tailStartRow,
         int width,
+        int height,
+        BorderMode borderMode,
         int bandIndex,
         int bandCount,
         int y0,
@@ -1417,15 +1673,15 @@ internal static class ConvolutionSimdHelper
             var g1 = ring.AsSpan(width, width);
             var g2 = ring.AsSpan(width * 2, width);
 
-            ComputeGrayscaleRow(GetSourceRow(pixels, seams, width, 1, bandIndex, bandCount, y0, y1, y0 - 1), g0, width);
-            ComputeGrayscaleRow(GetSourceRow(pixels, seams, width, 1, bandIndex, bandCount, y0, y1, y0), g1, width);
+            ComputeGrayscaleRow(GetSourceRow(pixels, seams, bottomTail, tailStartRow, width, height, 1, borderMode, bandIndex, bandCount, y0, y1, y0 - 1, out _), g0, width);
+            ComputeGrayscaleRow(GetSourceRow(pixels, seams, bottomTail, tailStartRow, width, height, 1, borderMode, bandIndex, bandCount, y0, y1, y0, out _), g1, width);
 
             for (int y = y0; y < y1; y++)
             {
-                ComputeGrayscaleRow(GetSourceRow(pixels, seams, width, 1, bandIndex, bandCount, y0, y1, y + 1), g2, width);
+                ComputeGrayscaleRow(GetSourceRow(pixels, seams, bottomTail, tailStartRow, width, height, 1, borderMode, bandIndex, bandCount, y0, y1, y + 1, out _), g2, width);
                 var dstRow = pixels.AsSpan(y * width, width);
 
-                CombineSobelRow(g0, g1, g2, dstRow, width);
+                CombineSobelRow(g0, g1, g2, dstRow, width, borderMode);
 
                 var tmp = g0;
                 g0 = g1;
@@ -1484,13 +1740,21 @@ internal static class ConvolutionSimdHelper
         ReadOnlySpan<short> g1,
         ReadOnlySpan<short> g2,
         Span<PixelData> dstRow,
-        int width)
+        int width,
+        BorderMode borderMode)
     {
         ref short r0 = ref MemoryMarshal.GetReference(g0);
         ref short r1 = ref MemoryMarshal.GetReference(g1);
         ref short r2 = ref MemoryMarshal.GetReference(g2);
         Span<byte> dstBytes = MemoryMarshal.AsBytes(dstRow);
         ref byte dstRef = ref MemoryMarshal.GetReference(dstBytes);
+
+        if (borderMode != BorderMode.Preserve)
+        {
+            WriteSobelBorderPixel(ref r0, ref r1, ref r2, ref dstRef, 0, width, borderMode);
+            if (width > 1)
+                WriteSobelBorderPixel(ref r0, ref r1, ref r2, ref dstRef, width - 1, width, borderMode);
+        }
 
         int x = 1;
         int end = width - 1;
@@ -1547,5 +1811,37 @@ internal static class ConvolutionSimdHelper
             Unsafe.Add(ref dstRef, u + 1) = mag;
             Unsafe.Add(ref dstRef, u + 2) = mag;
         }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void WriteSobelBorderPixel(
+        ref short r0,
+        ref short r1,
+        ref short r2,
+        ref byte dstRef,
+        int x,
+        int width,
+        BorderMode borderMode)
+    {
+        int lx = MapCoordinate(x - 1, width, borderMode);
+        int rx = MapCoordinate(x + 1, width, borderMode);
+
+        int tl = Unsafe.Add(ref r0, lx);
+        int t = Unsafe.Add(ref r0, x);
+        int tr = Unsafe.Add(ref r0, rx);
+        int l = Unsafe.Add(ref r1, lx);
+        int r = Unsafe.Add(ref r1, rx);
+        int bl = Unsafe.Add(ref r2, lx);
+        int b = Unsafe.Add(ref r2, x);
+        int br = Unsafe.Add(ref r2, rx);
+
+        int gx = -tl + tr - 2 * l + 2 * r - bl + br;
+        int gy = -tl - 2 * t - tr + bl + 2 * b + br;
+        byte mag = (byte)Math.Min(255, (int)MathF.Sqrt(gx * gx + gy * gy));
+
+        int u = x * 4;
+        Unsafe.Add(ref dstRef, u) = mag;
+        Unsafe.Add(ref dstRef, u + 1) = mag;
+        Unsafe.Add(ref dstRef, u + 2) = mag;
     }
 }

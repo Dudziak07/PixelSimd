@@ -97,17 +97,33 @@ public class UnsharpMaskFilterTests
     [InlineData(0, 0)]
     [InlineData(1, 1)]
     [InlineData(5, 5)]
-    public void Apply_EmptyOrSmallImage_DoesNotThrowAndLeavesPixelsUnchanged(int width, int height)
+    public void Apply_EmptyOrSmallImage_WithPreserveBorder_LeavesPixelsUnchanged(int width, int height)
     {
         var image = width == 0 || height == 0
             ? new ImageBuffer(width, height, [])
             : CreatePatternImage(width, height);
         var expected = (PixelData[])image.Pixels.Clone();
-        var filter = new UnsharpMaskFilter();
+        var filter = new UnsharpMaskFilter { BorderMode = BorderMode.Preserve };
 
         filter.Apply(image);
 
         Assert.Equal(expected, image.Pixels);
+    }
+
+    [Theory]
+    [InlineData(0, 0)]
+    [InlineData(1, 1)]
+    [InlineData(5, 5)]
+    public void Apply_EmptyOrSmallImage_WithDefaultClamp_DoesNotThrowAndPreservesAlpha(int width, int height)
+    {
+        var image = width == 0 || height == 0
+            ? new ImageBuffer(width, height, [])
+            : CreatePatternImage(width, height);
+        var originalAlphas = image.Pixels.Select(p => p.A).ToArray();
+
+        new UnsharpMaskFilter().Apply(image);
+
+        Assert.Equal(originalAlphas, image.Pixels.Select(p => p.A).ToArray());
     }
 
     [Fact]
@@ -296,17 +312,19 @@ public class UnsharpMaskFilterTests
         }
         double invSum = 1.0 / sum;
 
-        for (int y = radius; y < height - radius; y++)
+        for (int y = 0; y < height; y++)
         {
-            for (int x = radius; x < width - radius; x++)
+            for (int x = 0; x < width; x++)
             {
                 double br = 0, bg = 0, bb = 0;
                 for (int dy = -radius; dy <= radius; dy++)
                 {
+                    int sy = TestHelpers.ReferenceFilterOracles.MapCoord(y + dy, height, BorderMode.Clamp);
                     for (int dx = -radius; dx <= radius; dx++)
                     {
+                        int sx = TestHelpers.ReferenceFilterOracles.MapCoord(x + dx, width, BorderMode.Clamp);
                         double w = k2d[dy + radius, dx + radius] * invSum;
-                        PixelData p = src.Pixels[(y + dy) * width + (x + dx)];
+                        PixelData p = src.Pixels[sy * width + sx];
                         br += p.R * w;
                         bg += p.G * w;
                         bb += p.B * w;
@@ -359,13 +377,14 @@ public class UnsharpMaskFilterTests
         var horiz = new double[width * height * 3];
         for (int y = 0; y < height; y++)
         {
-            for (int x = radius; x < width - radius; x++)
+            for (int x = 0; x < width; x++)
             {
                 double r = 0, g = 0, b = 0;
                 for (int k = -radius; k <= radius; k++)
                 {
+                    int sx = TestHelpers.ReferenceFilterOracles.MapCoord(x + k, width, BorderMode.Clamp);
                     double w = k1d[radius + k];
-                    PixelData p = src.Pixels[y * width + (x + k)];
+                    PixelData p = src.Pixels[y * width + sx];
                     r += p.R * w;
                     g += p.G * w;
                     b += p.B * w;
@@ -378,15 +397,16 @@ public class UnsharpMaskFilterTests
         }
 
         var dstPixels = (PixelData[])src.Pixels.Clone();
-        for (int y = radius; y < height - radius; y++)
+        for (int y = 0; y < height; y++)
         {
-            for (int x = radius; x < width - radius; x++)
+            for (int x = 0; x < width; x++)
             {
                 double br = 0, bg = 0, bb = 0;
                 for (int k = -radius; k <= radius; k++)
                 {
+                    int sy = TestHelpers.ReferenceFilterOracles.MapCoord(y + k, height, BorderMode.Clamp);
                     double w = k1d[radius + k];
-                    int idx = ((y + k) * width + x) * 3;
+                    int idx = (sy * width + x) * 3;
                     br += horiz[idx] * w;
                     bg += horiz[idx + 1] * w;
                     bb += horiz[idx + 2] * w;

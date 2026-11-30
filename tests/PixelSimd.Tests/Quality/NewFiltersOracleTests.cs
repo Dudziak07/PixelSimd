@@ -44,14 +44,17 @@ public class NewFiltersOracleTests
             var tiny1 = TestImageFactory.CreateNoise(1, 1, seed: 11);
             var tiny1Copy = TestImageFactory.Clone(tiny1);
             filter.Apply(tiny1);
-            if (filter is SharpenFilter or SobelEdgeFilter)
-                Assert.Equal(tiny1Copy.Pixels, tiny1.Pixels);
+            if (filter is SharpenFilter)
+                Assert.Equal(tiny1Copy.Pixels, tiny1.Pixels); // 5c - 4c = c on 1x1 under Clamp
+            else if (filter is SobelEdgeFilter)
+                Assert.Equal(new PixelData(0, 0, 0, tiny1Copy.Pixels[0].A), tiny1.Pixels[0]);
 
             var tiny2 = TestImageFactory.CreateNoise(2, 2, seed: 12);
             var tiny2Copy = TestImageFactory.Clone(tiny2);
             filter.Apply(tiny2);
-            if (filter is SharpenFilter or SobelEdgeFilter)
-                Assert.Equal(tiny2Copy.Pixels, tiny2.Pixels);
+            Assert.Equal(tiny2Copy.Pixels.Length, tiny2.Pixels.Length);
+            for (int i = 0; i < tiny2Copy.Pixels.Length; i++)
+                Assert.Equal(tiny2Copy.Pixels[i].A, tiny2.Pixels[i].A);
         }
     }
 
@@ -137,59 +140,70 @@ public class NewFiltersOracleTests
 
     [Theory]
     [MemberData(nameof(OracleResolutions))]
-    public void SharpenFilter_InteriorMatchesExactReferenceOracle_AndPreservesBorders(int width, int height)
+    public void SharpenFilter_MatchesExactReferenceOracle_IncludingBorders(int width, int height)
     {
         var source = TestImageFactory.CreateNoise(width, height, seed: 77);
-        var expected = ReferenceSharpen3x3(source);
+        var expected = ReferenceSharpen3x3(source, BorderMode.Clamp);
 
         var actual = TestImageFactory.Clone(source);
         new SharpenFilter().Apply(actual);
 
-        var metrics = TestImageFactory.Compare(expected, actual, ignoreBorder: true, borderOffset: 1);
+        var metrics = TestImageFactory.Compare(expected, actual);
         Assert.Equal(0, metrics.MaxChannelDelta);
-        AssertBordersPreserved(source, actual);
+
+        var preserveActual = TestImageFactory.Clone(source);
+        new SharpenFilter(BorderMode.Preserve).Apply(preserveActual);
+        AssertBordersPreserved(source, preserveActual);
     }
 
     [Theory]
     [MemberData(nameof(OracleResolutions))]
-    public void SobelEdgeFilter_InteriorMatchesReferenceOracle_AndPreservesBorders(int width, int height)
+    public void SobelEdgeFilter_MatchesReferenceOracle_IncludingBorders(int width, int height)
     {
         var source = TestImageFactory.CreateCheckerboard(width, height, cellSize: 5);
-        var expected = ReferenceSobel3x3(source);
+        var expected = ReferenceSobel3x3(source, BorderMode.Reflect);
 
         var actual = TestImageFactory.Clone(source);
         new SobelEdgeFilter().Apply(actual);
 
-        var metrics = TestImageFactory.Compare(expected, actual, ignoreBorder: true, borderOffset: 1);
+        var metrics = TestImageFactory.Compare(expected, actual);
         Assert.True(metrics.MaxChannelDelta <= 1, $"Sobel max delta {metrics.MaxChannelDelta} exceeded 1 LSB.");
-        AssertBordersPreserved(source, actual);
 
-        for (int y = 1; y < height - 1; y++)
+        for (int i = 0; i < actual.Pixels.Length; i++)
         {
-            for (int x = 1; x < width - 1; x++)
-            {
-                var p = actual.Pixels[y * width + x];
-                Assert.Equal(p.R, p.G);
-                Assert.Equal(p.R, p.B);
-            }
+            var p = actual.Pixels[i];
+            Assert.Equal(p.R, p.G);
+            Assert.Equal(p.R, p.B);
         }
+
+        var preserveActual = TestImageFactory.Clone(source);
+        new SobelEdgeFilter(BorderMode.Preserve).Apply(preserveActual);
+        AssertBordersPreserved(source, preserveActual);
     }
 
-    private static ImageBuffer ReferenceSharpen3x3(ImageBuffer source)
+    private static ImageBuffer ReferenceSharpen3x3(ImageBuffer source, BorderMode borderMode)
     {
         int w = source.Width;
         int h = source.Height;
         var result = TestImageFactory.Clone(source);
+        int yStart = borderMode == BorderMode.Preserve ? 1 : 0;
+        int yEnd = borderMode == BorderMode.Preserve ? h - 1 : h;
+        int xStart = borderMode == BorderMode.Preserve ? 1 : 0;
+        int xEnd = borderMode == BorderMode.Preserve ? w - 1 : w;
 
-        for (int y = 1; y < h - 1; y++)
+        for (int y = yStart; y < yEnd; y++)
         {
-            for (int x = 1; x < w - 1; x++)
+            int ym = ReferenceFilterOracles.MapCoord(y - 1, h, borderMode);
+            int yp = ReferenceFilterOracles.MapCoord(y + 1, h, borderMode);
+            for (int x = xStart; x < xEnd; x++)
             {
+                int xm = ReferenceFilterOracles.MapCoord(x - 1, w, borderMode);
+                int xp = ReferenceFilterOracles.MapCoord(x + 1, w, borderMode);
                 var c = source.Pixels[y * w + x];
-                var t = source.Pixels[(y - 1) * w + x];
-                var b = source.Pixels[(y + 1) * w + x];
-                var l = source.Pixels[y * w + (x - 1)];
-                var r = source.Pixels[y * w + (x + 1)];
+                var t = source.Pixels[ym * w + x];
+                var b = source.Pixels[yp * w + x];
+                var l = source.Pixels[y * w + xm];
+                var r = source.Pixels[y * w + xp];
 
                 byte rr = (byte)Math.Clamp(5 * c.R - (t.R + b.R + l.R + r.R), 0, 255);
                 byte gg = (byte)Math.Clamp(5 * c.G - (t.G + b.G + l.G + r.G), 0, 255);
@@ -201,7 +215,7 @@ public class NewFiltersOracleTests
         return result;
     }
 
-    private static ImageBuffer ReferenceSobel3x3(ImageBuffer source)
+    private static ImageBuffer ReferenceSobel3x3(ImageBuffer source, BorderMode borderMode)
     {
         int w = source.Width;
         int h = source.Height;
@@ -214,18 +228,27 @@ public class NewFiltersOracleTests
             gray[i] = (int)(0.299 * p.R + 0.587 * p.G + 0.114 * p.B);
         }
 
-        for (int y = 1; y < h - 1; y++)
+        int yStart = borderMode == BorderMode.Preserve ? 1 : 0;
+        int yEnd = borderMode == BorderMode.Preserve ? h - 1 : h;
+        int xStart = borderMode == BorderMode.Preserve ? 1 : 0;
+        int xEnd = borderMode == BorderMode.Preserve ? w - 1 : w;
+
+        for (int y = yStart; y < yEnd; y++)
         {
-            for (int x = 1; x < w - 1; x++)
+            int ym = ReferenceFilterOracles.MapCoord(y - 1, h, borderMode);
+            int yp = ReferenceFilterOracles.MapCoord(y + 1, h, borderMode);
+            for (int x = xStart; x < xEnd; x++)
             {
-                int tl = gray[(y - 1) * w + (x - 1)];
-                int t = gray[(y - 1) * w + x];
-                int tr = gray[(y - 1) * w + (x + 1)];
-                int l = gray[y * w + (x - 1)];
-                int r = gray[y * w + (x + 1)];
-                int bl = gray[(y + 1) * w + (x - 1)];
-                int b = gray[(y + 1) * w + x];
-                int br = gray[(y + 1) * w + (x + 1)];
+                int xm = ReferenceFilterOracles.MapCoord(x - 1, w, borderMode);
+                int xp = ReferenceFilterOracles.MapCoord(x + 1, w, borderMode);
+                int tl = gray[ym * w + xm];
+                int t = gray[ym * w + x];
+                int tr = gray[ym * w + xp];
+                int l = gray[y * w + xm];
+                int r = gray[y * w + xp];
+                int bl = gray[yp * w + xm];
+                int b = gray[yp * w + x];
+                int br = gray[yp * w + xp];
 
                 int gx = -tl + tr - 2 * l + 2 * r - bl + br;
                 int gy = -tl - 2 * t - tr + bl + 2 * b + br;
