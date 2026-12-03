@@ -15,7 +15,17 @@ public sealed class UnsharpMaskFilter : IFilter
     private double _amount = 1.0;
     private int _threshold;
     private int _kernelSize;
+    private BorderMode _borderMode = BorderMode.Clamp;
     private float[] _kernel1D;
+
+    /// <summary>
+    /// Gets or sets how out-of-bounds pixels at image borders are handled. Defaults to <see cref="BorderMode.Clamp"/>.
+    /// </summary>
+    public BorderMode BorderMode
+    {
+        get => _borderMode;
+        set => _borderMode = ConvolutionSimdHelper.ValidateBorderMode(value);
+    }
 
     /// <summary>
     /// Gets or sets the Gaussian standard deviation, clamped to [0.1, 10.0] (NaN maps to 1.4). Defaults to 1.4.
@@ -81,16 +91,18 @@ public sealed class UnsharpMaskFilter : IFilter
     }
 
     /// <summary>
-    /// Initializes a new <see cref="UnsharpMaskFilter"/> with the specified sigma, amount, and threshold.
+    /// Initializes a new <see cref="UnsharpMaskFilter"/> with the specified sigma, amount, threshold, and border mode.
     /// </summary>
     /// <param name="sigma">Gaussian standard deviation in [0.1, 10.0] (NaN maps to 1.4).</param>
     /// <param name="amount">Sharpening strength multiplier in [0.0, 5.0] (NaN maps to 1.0). Defaults to 1.0.</param>
     /// <param name="threshold">Minimum channel difference in [0, 255] required to apply sharpening. Defaults to 0.</param>
-    public UnsharpMaskFilter(double sigma, double amount = 1.0, int threshold = 0)
+    /// <param name="borderMode">The border handling mode for out-of-bounds pixels. Defaults to <see cref="BorderMode.Clamp"/>.</param>
+    public UnsharpMaskFilter(double sigma, double amount = 1.0, int threshold = 0, BorderMode borderMode = BorderMode.Clamp)
     {
         _sigma = NormalizeSigma(sigma);
         _amount = NormalizeAmount(amount);
         _threshold = NormalizeThreshold(threshold);
+        _borderMode = ConvolutionSimdHelper.ValidateBorderMode(borderMode);
         _kernelSize = ComputeKernelSize(_sigma);
         _kernel1D = GenerateKernel1D(_kernelSize, _sigma);
     }
@@ -103,7 +115,7 @@ public sealed class UnsharpMaskFilter : IFilter
         if (_amount == 0.0)
             return;
 
-        ConvolutionSimdHelper.ApplyUnsharpMask(buffer, _kernel1D, (float)_amount, _threshold);
+        ConvolutionSimdHelper.ApplyUnsharpMask(buffer, _kernel1D, (float)_amount, _threshold, _borderMode);
     }
 
     internal static double NormalizeSigma(double value) =>

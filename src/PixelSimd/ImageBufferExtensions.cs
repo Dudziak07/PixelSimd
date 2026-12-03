@@ -206,11 +206,12 @@ public static class ImageBufferExtensions
     /// Applies a SIMD-accelerated 3x3 box blur filter to <paramref name="buffer"/> in place while preserving alpha.
     /// </summary>
     /// <param name="buffer">The image buffer to process.</param>
+    /// <param name="borderMode">How out-of-bounds border pixels are handled. Defaults to <see cref="BorderMode.Clamp"/>.</param>
     /// <returns>The same <see cref="ImageBuffer"/> instance for method chaining.</returns>
-    public static ImageBuffer BoxBlur(this ImageBuffer buffer)
+    public static ImageBuffer BoxBlur(this ImageBuffer buffer, BorderMode borderMode = BorderMode.Clamp)
     {
         ArgumentNullException.ThrowIfNull(buffer);
-        ConvolutionSimdHelper.ApplyBoxBlur3x3(buffer);
+        ConvolutionSimdHelper.ApplyBoxBlur3x3(buffer, borderMode);
         return buffer;
     }
 
@@ -220,15 +221,20 @@ public static class ImageBufferExtensions
     /// <param name="buffer">The image buffer to process.</param>
     /// <param name="kernelSize">Odd convolution kernel size in [3, 63] (even values are rounded up). Defaults to 5.</param>
     /// <param name="sigma">Gaussian standard deviation in [0.1, 10.0]. Defaults to 1.4.</param>
+    /// <param name="borderMode">How out-of-bounds border pixels are handled. Defaults to <see cref="BorderMode.Clamp"/>.</param>
     /// <returns>The same <see cref="ImageBuffer"/> instance for method chaining.</returns>
-    public static ImageBuffer GaussianBlur(this ImageBuffer buffer, int kernelSize = 5, double sigma = 1.4)
+    public static ImageBuffer GaussianBlur(
+        this ImageBuffer buffer,
+        int kernelSize = 5,
+        double sigma = 1.4,
+        BorderMode borderMode = BorderMode.Clamp)
     {
         ArgumentNullException.ThrowIfNull(buffer);
 
         float[] kernel1D = GaussianBlurFilter.GenerateGaussianKernel1D(
             GaussianBlurFilter.NormalizeKernelSize(kernelSize),
             GaussianBlurFilter.NormalizeSigma(sigma));
-        ConvolutionSimdHelper.ApplySeparableGaussianBlur(buffer, kernel1D);
+        ConvolutionSimdHelper.ApplySeparableGaussianBlur(buffer, kernel1D, borderMode);
         return buffer;
     }
 
@@ -236,11 +242,12 @@ public static class ImageBufferExtensions
     /// Applies a SIMD-accelerated 3x3 Laplacian edge detection filter to <paramref name="buffer"/> in place while preserving alpha.
     /// </summary>
     /// <param name="buffer">The image buffer to process.</param>
+    /// <param name="borderMode">How out-of-bounds border pixels are handled. Defaults to <see cref="BorderMode.Reflect"/>.</param>
     /// <returns>The same <see cref="ImageBuffer"/> instance for method chaining.</returns>
-    public static ImageBuffer EdgeDetection(this ImageBuffer buffer)
+    public static ImageBuffer EdgeDetection(this ImageBuffer buffer, BorderMode borderMode = BorderMode.Reflect)
     {
         ArgumentNullException.ThrowIfNull(buffer);
-        ConvolutionSimdHelper.ApplyEdgeDetection3x3(buffer);
+        ConvolutionSimdHelper.ApplyEdgeDetection3x3(buffer, borderMode);
         return buffer;
     }
 
@@ -248,11 +255,12 @@ public static class ImageBufferExtensions
     /// Applies a SIMD-accelerated 3x3 sharpen filter to <paramref name="buffer"/> in place while preserving alpha.
     /// </summary>
     /// <param name="buffer">The image buffer to process.</param>
+    /// <param name="borderMode">How out-of-bounds border pixels are handled. Defaults to <see cref="BorderMode.Clamp"/>.</param>
     /// <returns>The same <see cref="ImageBuffer"/> instance for method chaining.</returns>
-    public static ImageBuffer Sharpen(this ImageBuffer buffer)
+    public static ImageBuffer Sharpen(this ImageBuffer buffer, BorderMode borderMode = BorderMode.Clamp)
     {
         ArgumentNullException.ThrowIfNull(buffer);
-        ConvolutionSimdHelper.ApplySharpen3x3(buffer);
+        ConvolutionSimdHelper.ApplySharpen3x3(buffer, borderMode);
         return buffer;
     }
 
@@ -260,11 +268,12 @@ public static class ImageBufferExtensions
     /// Applies a SIMD-accelerated 3x3 Sobel edge detection filter to <paramref name="buffer"/> in place while preserving alpha.
     /// </summary>
     /// <param name="buffer">The image buffer to process.</param>
+    /// <param name="borderMode">How out-of-bounds border pixels are handled. Defaults to <see cref="BorderMode.Reflect"/>.</param>
     /// <returns>The same <see cref="ImageBuffer"/> instance for method chaining.</returns>
-    public static ImageBuffer SobelEdge(this ImageBuffer buffer)
+    public static ImageBuffer SobelEdge(this ImageBuffer buffer, BorderMode borderMode = BorderMode.Reflect)
     {
         ArgumentNullException.ThrowIfNull(buffer);
-        ConvolutionSimdHelper.ApplySobel3x3(buffer);
+        ConvolutionSimdHelper.ApplySobel3x3(buffer, borderMode);
         return buffer;
     }
 
@@ -275,11 +284,17 @@ public static class ImageBufferExtensions
     /// <param name="sigma">Gaussian standard deviation in [0.1, 10.0] (NaN maps to 1.4). Defaults to 1.4.</param>
     /// <param name="amount">Sharpening strength multiplier in [0.0, 5.0] (NaN maps to 1.0). Defaults to 1.0.</param>
     /// <param name="threshold">Minimum channel difference in [0, 255] required to apply sharpening. Defaults to 0.</param>
+    /// <param name="borderMode">How out-of-bounds border pixels are handled. Defaults to <see cref="BorderMode.Clamp"/>.</param>
     /// <returns>The same <see cref="ImageBuffer"/> instance for method chaining.</returns>
-    public static ImageBuffer UnsharpMask(this ImageBuffer buffer, double sigma = 1.4, double amount = 1.0, int threshold = 0)
+    public static ImageBuffer UnsharpMask(
+        this ImageBuffer buffer,
+        double sigma = 1.4,
+        double amount = 1.0,
+        int threshold = 0,
+        BorderMode borderMode = BorderMode.Clamp)
     {
         ArgumentNullException.ThrowIfNull(buffer);
-        new UnsharpMaskFilter(sigma, amount, threshold).Apply(buffer);
+        new UnsharpMaskFilter(sigma, amount, threshold, borderMode).Apply(buffer);
         return buffer;
     }
 
@@ -288,11 +303,12 @@ public static class ImageBufferExtensions
     /// </summary>
     /// <param name="buffer">The image buffer to process.</param>
     /// <param name="kernelSize">Odd kernel size in [3, 31] (even values are rounded up). Defaults to 3.</param>
+    /// <param name="borderMode">How out-of-bounds border pixels are handled. Defaults to <see cref="BorderMode.Clamp"/>.</param>
     /// <returns>The same <see cref="ImageBuffer"/> instance for method chaining.</returns>
-    public static ImageBuffer Median(this ImageBuffer buffer, int kernelSize = 3)
+    public static ImageBuffer Median(this ImageBuffer buffer, int kernelSize = 3, BorderMode borderMode = BorderMode.Clamp)
     {
         ArgumentNullException.ThrowIfNull(buffer);
-        new MedianFilter(kernelSize).Apply(buffer);
+        new MedianFilter(kernelSize, borderMode).Apply(buffer);
         return buffer;
     }
 

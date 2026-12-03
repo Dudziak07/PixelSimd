@@ -18,6 +18,7 @@ public sealed class MedianFilter : IFilter
     private const int MaxStripCols = 128;
 
     private int _kernelSize = MinKernelSize;
+    private BorderMode _borderMode = BorderMode.Clamp;
 
     /// <summary>
     /// Gets or sets the odd median kernel size, clamped to [3, 31]. Even values are rounded up to the next odd integer. Defaults to 3.
@@ -29,19 +30,39 @@ public sealed class MedianFilter : IFilter
     }
 
     /// <summary>
-    /// Initializes a new <see cref="MedianFilter"/> with the default 3x3 kernel size.
+    /// Gets or sets how out-of-bounds pixels are handled at image borders. Defaults to <see cref="BorderMode.Clamp"/>.
+    /// </summary>
+    public BorderMode BorderMode
+    {
+        get => _borderMode;
+        set => _borderMode = ConvolutionSimdHelper.ValidateBorderMode(value);
+    }
+
+    /// <summary>
+    /// Initializes a new <see cref="MedianFilter"/> with the default 3x3 kernel size and <see cref="BorderMode.Clamp"/> border handling.
     /// </summary>
     public MedianFilter()
     {
     }
 
     /// <summary>
-    /// Initializes a new <see cref="MedianFilter"/> with the specified kernel size.
+    /// Initializes a new <see cref="MedianFilter"/> with the default 3x3 kernel size and the specified border handling mode.
+    /// </summary>
+    /// <param name="borderMode">How out-of-bounds border pixels are handled.</param>
+    public MedianFilter(BorderMode borderMode)
+    {
+        _borderMode = ConvolutionSimdHelper.ValidateBorderMode(borderMode);
+    }
+
+    /// <summary>
+    /// Initializes a new <see cref="MedianFilter"/> with the specified kernel size and border handling mode.
     /// </summary>
     /// <param name="kernelSize">Odd kernel dimension in the range [3, 31] (even values are rounded up).</param>
-    public MedianFilter(int kernelSize)
+    /// <param name="borderMode">How out-of-bounds border pixels are handled. Defaults to <see cref="BorderMode.Clamp"/>.</param>
+    public MedianFilter(int kernelSize, BorderMode borderMode = BorderMode.Clamp)
     {
         _kernelSize = NormalizeKernelSize(kernelSize);
+        _borderMode = ConvolutionSimdHelper.ValidateBorderMode(borderMode);
     }
 
     /// <inheritdoc />
@@ -53,17 +74,20 @@ public sealed class MedianFilter : IFilter
         int height = buffer.Height;
         PixelData[] pixels = buffer.Pixels;
         int kernelSize = _kernelSize;
+        BorderMode borderMode = _borderMode;
 
-        if (width < kernelSize || height < kernelSize || pixels.Length < width * height)
+        if (width <= 0 || height <= 0 || pixels.Length < width * height)
+            return;
+        if (borderMode == BorderMode.Preserve && (width < kernelSize || height < kernelSize))
             return;
 
         if (kernelSize == 3)
         {
-            Apply3x3(pixels, width, height);
+            Apply3x3(pixels, width, height, borderMode);
         }
         else
         {
-            ApplyCtmf(pixels, width, height, kernelSize);
+            ApplyCtmf(pixels, width, height, kernelSize, borderMode);
         }
     }
 
@@ -73,13 +97,14 @@ public sealed class MedianFilter : IFilter
         return (clamped & 1) == 0 ? clamped + 1 : clamped;
     }
 
-    private static void Apply3x3(PixelData[] pixels, int width, int height)
+    private static void Apply3x3(PixelData[] pixels, int width, int height, BorderMode borderMode)
     {
-        var (bandCount, seams) = ConvolutionSimdHelper.PrepareBands(
+        var (bandCount, seams, bottomTail, tailStartRow) = ConvolutionSimdHelper.PrepareBands(
             pixels,
             width,
             height,
             radius: 1,
+            borderMode,
             out int interiorStart,
             out int interiorRows,
             out int rowsPerBand,
@@ -92,27 +117,31 @@ public sealed class MedianFilter : IFilter
         {
             if (bandCount == 1)
             {
-                Process3x3Band(pixels, null, width, bandIndex: 0, bandCount: 1, interiorStart, interiorStart + interiorRows);
+                Process3x3Band(pixels, null, bottomTail, tailStartRow, width, height, borderMode, bandIndex: 0, bandCount: 1, interiorStart, interiorStart + interiorRows);
             }
             else
             {
                 Parallel.For(0, bandCount, bandIndex =>
                 {
                     ConvolutionSimdHelper.GetBandBounds(bandIndex, interiorStart, rowsPerBand, remainderRows, out int y0, out int y1);
-                    Process3x3Band(pixels, seams, width, bandIndex, bandCount, y0, y1);
+                    Process3x3Band(pixels, seams, bottomTail, tailStartRow, width, height, borderMode, bandIndex, bandCount, y0, y1);
                 });
             }
         }
         finally
         {
-            ConvolutionSimdHelper.ReturnSeams(seams);
+            ConvolutionSimdHelper.ReturnBands(seams, bottomTail);
         }
     }
 
     private static void Process3x3Band(
         PixelData[] pixels,
         PixelData[][]? seams,
+        PixelData[]? bottomTail,
+        int tailStartRow,
         int width,
+        int height,
+        BorderMode borderMode,
         int bandIndex,
         int bandCount,
         int y0,
@@ -125,15 +154,15 @@ public sealed class MedianFilter : IFilter
             Span<PixelData> r1 = ring.AsSpan(width, width);
             Span<PixelData> r2 = ring.AsSpan(width * 2, width);
 
-            ConvolutionSimdHelper.GetSourceRow(pixels, seams, width, 1, bandIndex, bandCount, y0, y1, y0 - 1).CopyTo(r0);
-            ConvolutionSimdHelper.GetSourceRow(pixels, seams, width, 1, bandIndex, bandCount, y0, y1, y0).CopyTo(r1);
+            ConvolutionSimdHelper.GetSourceRow(pixels, seams, bottomTail, tailStartRow, width, height, 1, borderMode, bandIndex, bandCount, y0, y1, y0 - 1, out _).CopyTo(r0);
+            ConvolutionSimdHelper.GetSourceRow(pixels, seams, bottomTail, tailStartRow, width, height, 1, borderMode, bandIndex, bandCount, y0, y1, y0, out _).CopyTo(r1);
 
             for (int y = y0; y < y1; y++)
             {
-                ConvolutionSimdHelper.GetSourceRow(pixels, seams, width, 1, bandIndex, bandCount, y0, y1, y + 1).CopyTo(r2);
+                ConvolutionSimdHelper.GetSourceRow(pixels, seams, bottomTail, tailStartRow, width, height, 1, borderMode, bandIndex, bandCount, y0, y1, y + 1, out _).CopyTo(r2);
                 Span<PixelData> dstRow = pixels.AsSpan(y * width, width);
 
-                CombineMedian3x3Row(r0, r1, r2, dstRow, width);
+                CombineMedian3x3Row(r0, r1, r2, dstRow, width, borderMode);
 
                 Span<PixelData> tmp = r0;
                 r0 = r1;
@@ -152,12 +181,20 @@ public sealed class MedianFilter : IFilter
         ReadOnlySpan<PixelData> midRow,
         ReadOnlySpan<PixelData> botRow,
         Span<PixelData> dstRow,
-        int width)
+        int width,
+        BorderMode borderMode)
     {
         ref byte topRef = ref MemoryMarshal.GetReference(MemoryMarshal.AsBytes(topRow));
         ref byte midRef = ref MemoryMarshal.GetReference(MemoryMarshal.AsBytes(midRow));
         ref byte botRef = ref MemoryMarshal.GetReference(MemoryMarshal.AsBytes(botRow));
         ref byte dstRef = ref MemoryMarshal.GetReference(MemoryMarshal.AsBytes(dstRow));
+
+        if (borderMode != BorderMode.Preserve)
+        {
+            WriteMedian3x3BorderPixel(topRow, midRow, botRow, dstRow, 0, width, borderMode);
+            if (width > 1)
+                WriteMedian3x3BorderPixel(topRow, midRow, botRow, dstRow, width - 1, width, borderMode);
+        }
 
         int x = 1;
         int end = width - 1;
@@ -242,6 +279,36 @@ public sealed class MedianFilter : IFilter
 
             dstRow[x] = new PixelData(r, g, b, m1.A);
         }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void WriteMedian3x3BorderPixel(
+        ReadOnlySpan<PixelData> topRow,
+        ReadOnlySpan<PixelData> midRow,
+        ReadOnlySpan<PixelData> botRow,
+        Span<PixelData> dstRow,
+        int x,
+        int width,
+        BorderMode borderMode)
+    {
+        int lx = ConvolutionSimdHelper.MapCoordinate(x - 1, width, borderMode);
+        int rx = ConvolutionSimdHelper.MapCoordinate(x + 1, width, borderMode);
+
+        PixelData t0 = topRow[lx];
+        PixelData t1 = topRow[x];
+        PixelData t2 = topRow[rx];
+        PixelData m0 = midRow[lx];
+        PixelData m1 = midRow[x];
+        PixelData m2 = midRow[rx];
+        PixelData b0 = botRow[lx];
+        PixelData b1 = botRow[x];
+        PixelData b2 = botRow[rx];
+
+        byte r = Median9(t0.R, t1.R, t2.R, m0.R, m1.R, m2.R, b0.R, b1.R, b2.R);
+        byte g = Median9(t0.G, t1.G, t2.G, m0.G, m1.G, m2.G, b0.G, b1.G, b2.G);
+        byte b = Median9(t0.B, t1.B, t2.B, m0.B, m1.B, m2.B, b0.B, b1.B, b2.B);
+
+        dstRow[x] = new PixelData(r, g, b, m1.A);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -370,15 +437,16 @@ public sealed class MedianFilter : IFilter
         b = hi;
     }
 
-    private static void ApplyCtmf(PixelData[] pixels, int width, int height, int kernelSize)
+    private static void ApplyCtmf(PixelData[] pixels, int width, int height, int kernelSize, BorderMode borderMode)
     {
         int radius = kernelSize / 2;
 
-        var (bandCount, seams) = ConvolutionSimdHelper.PrepareBands(
+        var (bandCount, seams, bottomTail, tailStartRow) = ConvolutionSimdHelper.PrepareBands(
             pixels,
             width,
             height,
             radius,
+            borderMode,
             out int interiorStart,
             out int interiorRows,
             out int rowsPerBand,
@@ -391,41 +459,50 @@ public sealed class MedianFilter : IFilter
         {
             if (bandCount == 1)
             {
-                ProcessCtmfBand(pixels, null, width, kernelSize, radius, bandIndex: 0, bandCount: 1, interiorStart, interiorStart + interiorRows);
+                ProcessCtmfBand(pixels, null, bottomTail, tailStartRow, width, height, kernelSize, radius, borderMode, bandIndex: 0, bandCount: 1, interiorStart, interiorStart + interiorRows);
             }
             else
             {
                 Parallel.For(0, bandCount, bandIndex =>
                 {
                     ConvolutionSimdHelper.GetBandBounds(bandIndex, interiorStart, rowsPerBand, remainderRows, out int y0, out int y1);
-                    ProcessCtmfBand(pixels, seams, width, kernelSize, radius, bandIndex, bandCount, y0, y1);
+                    ProcessCtmfBand(pixels, seams, bottomTail, tailStartRow, width, height, kernelSize, radius, borderMode, bandIndex, bandCount, y0, y1);
                 });
             }
         }
         finally
         {
-            ConvolutionSimdHelper.ReturnSeams(seams);
+            ConvolutionSimdHelper.ReturnBands(seams, bottomTail);
         }
     }
 
     private static void ProcessCtmfBand(
         PixelData[] pixels,
         PixelData[][]? seams,
+        PixelData[]? bottomTail,
+        int tailStartRow,
         int width,
+        int height,
         int kernelSize,
         int radius,
+        BorderMode borderMode,
         int bandIndex,
         int bandCount,
         int y0,
         int y1)
     {
+        bool includeBorders = borderMode != BorderMode.Preserve;
+        int xLoopStart = includeBorders ? 0 : radius;
+        int xLoopEnd = includeBorders ? width : width - radius;
         int maxStripOutCols = MaxStripCols - 2 * radius;
-        int totalOutCols = width - 2 * radius;
-        int firstStripCols = Math.Min(MaxStripCols, width);
+        int totalOutCols = xLoopEnd - xLoopStart;
+        int firstStripCols = Math.Min(MaxStripCols, totalOutCols + 2 * radius);
         int fineLen = firstStripCols * 256;
         int coarseLen = firstStripCols * 16;
         int medianRank = (kernelSize * kernelSize) / 2;
         int bandRows = y1 - y0;
+        bool needsHalos = totalOutCols > maxStripOutCols;
+        int haloLen = needsHalos ? bandRows * radius : 0;
 
         // Rent per-channel fine (<= 32,768 ushorts = 64 KB each) and coarse (<= 2,048 ushorts = 4 KB each) arrays to guarantee zero LOH allocations.
         ushort[]? colFineR = null;
@@ -435,7 +512,8 @@ public sealed class MedianFilter : IFilter
         ushort[]? colCoarseG = null;
         ushort[]? colCoarseB = null;
         PixelData[]? rowRing = null;
-        PixelData[]? leftOverlap = null;
+        PixelData[]? curLeftHaloArr = null;
+        PixelData[]? nextLeftHaloArr = null;
 
         try
         {
@@ -450,8 +528,11 @@ public sealed class MedianFilter : IFilter
             rowRing = ArrayPool<PixelData>.Shared.Rent(kernelSize * firstStripCols);
             // Saves the rightmost `radius` source pixels of the current strip for rows [y0, y1) before in-place writes overwrite them,
             // so the next horizontal strip's left border reads unmodified source pixels.
-            if (totalOutCols > maxStripOutCols)
-                leftOverlap = ArrayPool<PixelData>.Shared.Rent(bandRows * radius);
+            if (needsHalos)
+            {
+                curLeftHaloArr = ArrayPool<PixelData>.Shared.Rent(haloLen);
+                nextLeftHaloArr = ArrayPool<PixelData>.Shared.Rent(haloLen);
+            }
             Span<ushort> winFineR = stackalloc ushort[256];
             Span<ushort> winFineG = stackalloc ushort[256];
             Span<ushort> winFineB = stackalloc ushort[256];
@@ -463,16 +544,18 @@ public sealed class MedianFilter : IFilter
             Span<int> fineUpdatedB = stackalloc int[16];
             Span<PixelData> scratchBuffer = MemoryMarshal.Cast<uint, PixelData>(stackalloc uint[MaxStripCols]);
 
-            for (int xOutStart = radius; xOutStart < radius + totalOutCols; xOutStart += maxStripOutCols)
+            for (int xOutStart = xLoopStart; xOutStart < xLoopEnd; xOutStart += maxStripOutCols)
             {
-                int xOutEnd = Math.Min(xOutStart + maxStripOutCols, radius + totalOutCols);
-                int colStart = xOutStart - radius;
-                int stripCols = (xOutEnd + radius) - colStart;
+                int xOutEnd = Math.Min(xOutStart + maxStripOutCols, xLoopEnd);
                 int stripOutCols = xOutEnd - xOutStart;
-                bool hasPrevStrip = xOutStart > radius;
-                bool hasNextStrip = xOutEnd < radius + totalOutCols;
+                int stripCols = stripOutCols + 2 * radius;
+                bool hasPrevStrip = xOutStart > xLoopStart;
+                bool hasNextStrip = xOutEnd < xLoopEnd;
                 int stripFineLen = stripCols * 256;
                 int stripCoarseLen = stripCols * 16;
+
+                Span<PixelData> curLeftHalo = curLeftHaloArr is not null ? curLeftHaloArr.AsSpan(0, haloLen) : default;
+                Span<PixelData> nextLeftHalo = nextLeftHaloArr is not null ? nextLeftHaloArr.AsSpan(0, haloLen) : default;
 
                 colFineR.AsSpan(0, stripFineLen).Clear();
                 colFineG.AsSpan(0, stripFineLen).Clear();
@@ -487,8 +570,8 @@ public sealed class MedianFilter : IFilter
                     int srcY = y0 - radius + ky;
                     Span<PixelData> ringSlot = rowRing.AsSpan(ky * stripCols, stripCols);
                     LoadStripSourceRow(
-                        pixels, seams, width, radius, bandIndex, bandCount, y0, y1,
-                        srcY, colStart, stripCols, stripOutCols, hasPrevStrip, hasNextStrip, leftOverlap, ringSlot);
+                        pixels, seams, bottomTail, tailStartRow, width, height, radius, borderMode, bandIndex, bandCount, y0, y1,
+                        srcY, xOutStart, stripOutCols, hasPrevStrip, curLeftHalo, ringSlot);
 
                     AddRowToColumnHistograms(ringSlot, stripCols, colFineR, colFineG, colFineB, colCoarseR, colCoarseG, colCoarseB);
                 }
@@ -502,8 +585,8 @@ public sealed class MedianFilter : IFilter
                     {
                         Span<PixelData> oldestSlot = rowRing.AsSpan(oldestRingIdx * stripCols, stripCols);
                         LoadStripSourceRow(
-                            pixels, seams, width, radius, bandIndex, bandCount, y0, y1,
-                            y + radius, colStart, stripCols, stripOutCols, hasPrevStrip, hasNextStrip, leftOverlap, scratchRow);
+                            pixels, seams, bottomTail, tailStartRow, width, height, radius, borderMode, bandIndex, bandCount, y0, y1,
+                            y + radius, xOutStart, stripOutCols, hasPrevStrip, curLeftHalo, scratchRow);
 
                         UpdateColumnHistograms(scratchRow, oldestSlot, stripCols, colFineR, colFineG, colFineB, colCoarseR, colCoarseG, colCoarseB);
                         scratchRow.CopyTo(oldestSlot);
@@ -525,6 +608,12 @@ public sealed class MedianFilter : IFilter
                     InitWindowCoarse(colCoarseG, kernelSize, winCoarseG);
                     InitWindowCoarse(colCoarseB, kernelSize, winCoarseB);
 
+                    if (hasNextStrip)
+                    {
+                        pixels.AsSpan(y * width + xOutEnd - radius, radius)
+                            .CopyTo(nextLeftHalo.Slice((y - y0) * radius, radius));
+                    }
+
                     Span<PixelData> dstRow = pixels.AsSpan(y * width, width);
 
                     for (int i = 0; i < stripOutCols; i++)
@@ -545,12 +634,16 @@ public sealed class MedianFilter : IFilter
                         dstRow[dstX] = new PixelData(medR, medG, medB, dstRow[dstX].A);
                     }
                 }
+
+                (curLeftHaloArr, nextLeftHaloArr) = (nextLeftHaloArr, curLeftHaloArr);
             }
         }
         finally
         {
-            if (leftOverlap != null)
-                ArrayPool<PixelData>.Shared.Return(leftOverlap);
+            if (curLeftHaloArr != null)
+                ArrayPool<PixelData>.Shared.Return(curLeftHaloArr);
+            if (nextLeftHaloArr != null)
+                ArrayPool<PixelData>.Shared.Return(nextLeftHaloArr);
             if (rowRing != null)
                 ArrayPool<PixelData>.Shared.Return(rowRing);
             if (colCoarseB != null)
@@ -572,37 +665,39 @@ public sealed class MedianFilter : IFilter
     private static void LoadStripSourceRow(
         PixelData[] pixels,
         PixelData[][]? seams,
+        PixelData[]? bottomTail,
+        int tailStartRow,
         int width,
+        int height,
         int radius,
+        BorderMode borderMode,
         int bandIndex,
         int bandCount,
         int y0,
         int y1,
         int srcY,
-        int colStart,
-        int stripCols,
+        int xOutStart,
         int stripOutCols,
         bool hasPrevStrip,
-        bool hasNextStrip,
-        PixelData[]? leftOverlap,
+        ReadOnlySpan<PixelData> curLeftHalo,
         Span<PixelData> dst)
     {
-        ConvolutionSimdHelper.GetSourceRow(pixels, seams, width, radius, bandIndex, bandCount, y0, y1, srcY)
-            .Slice(colStart, stripCols)
-            .CopyTo(dst);
+        ReadOnlySpan<PixelData> srcRow = ConvolutionSimdHelper.GetSourceRow(
+            pixels, seams, bottomTail, tailStartRow, width, height, radius, borderMode, bandIndex, bandCount, y0, y1, srcY, out int mappedY);
 
-        if (leftOverlap != null && srcY >= y0 && srcY < y1)
-        {
-            Span<PixelData> overlapSlot = leftOverlap.AsSpan((srcY - y0) * radius, radius);
-            if (hasPrevStrip)
-            {
-                overlapSlot.CopyTo(dst.Slice(0, radius));
-            }
-            if (hasNextStrip)
-            {
-                dst.Slice(stripOutCols, radius).CopyTo(overlapSlot);
-            }
-        }
+        ConvolutionSimdHelper.FillStripTempRow(
+            srcRow,
+            mappedY,
+            y0,
+            y1,
+            xOutStart,
+            stripOutCols,
+            width,
+            radius,
+            borderMode,
+            hasPrevStrip,
+            curLeftHalo,
+            dst);
     }
 
     private static void AddRowToColumnHistograms(

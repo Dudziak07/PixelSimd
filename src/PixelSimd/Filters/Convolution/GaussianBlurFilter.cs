@@ -64,11 +64,13 @@ public sealed class GaussianBlurFilter : ConvolutionFilterBase
     }
 
     /// <summary>
-    /// Initializes a new <see cref="GaussianBlurFilter"/> with the specified kernel size and sigma.
+    /// Initializes a new <see cref="GaussianBlurFilter"/> with the specified kernel size, sigma, and border mode.
     /// </summary>
     /// <param name="kernelSize">Odd kernel dimension in the range [3, 63] (even values are rounded up).</param>
     /// <param name="sigma">Gaussian standard deviation in the range [0.1, 10.0]. Defaults to 1.4.</param>
-    public GaussianBlurFilter(int kernelSize, double sigma = 1.4)
+    /// <param name="borderMode">The border handling mode for out-of-bounds pixels. Defaults to <see cref="BorderMode.Clamp"/>.</param>
+    public GaussianBlurFilter(int kernelSize, double sigma = 1.4, BorderMode borderMode = BorderMode.Clamp)
+        : base(borderMode)
     {
         _kernelSize = NormalizeKernelSize(kernelSize);
         _sigma = NormalizeSigma(sigma);
@@ -80,19 +82,20 @@ public sealed class GaussianBlurFilter : ConvolutionFilterBase
     /// using <c>2 * ceil(3 * sigma) + 1</c>, clamped to [3, 63].
     /// </summary>
     /// <param name="sigma">Gaussian standard deviation in the range [0.1, 10.0].</param>
+    /// <param name="borderMode">The border handling mode for out-of-bounds pixels. Defaults to <see cref="BorderMode.Clamp"/>.</param>
     /// <returns>A configured <see cref="GaussianBlurFilter"/> instance.</returns>
-    public static GaussianBlurFilter FromSigma(double sigma)
+    public static GaussianBlurFilter FromSigma(double sigma, BorderMode borderMode = BorderMode.Clamp)
     {
         double normalizedSigma = NormalizeSigma(sigma);
         int kernelSize = NormalizeKernelSize(2 * (int)Math.Ceiling(3.0 * normalizedSigma) + 1);
-        return new GaussianBlurFilter(kernelSize, normalizedSigma);
+        return new GaussianBlurFilter(kernelSize, normalizedSigma, borderMode);
     }
 
     /// <inheritdoc />
     public override void Apply(ImageBuffer buffer)
     {
         ArgumentNullException.ThrowIfNull(buffer);
-        ConvolutionSimdHelper.ApplySeparableGaussianBlur(buffer, _kernel1D);
+        ConvolutionSimdHelper.ApplySeparableGaussianBlur(buffer, _kernel1D, BorderMode);
     }
 
     internal static int NormalizeKernelSize(int value)

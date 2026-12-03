@@ -49,15 +49,35 @@ public class MedianFilterTests
     [InlineData(2, 2, 3)]
     [InlineData(4, 4, 5)]
     [InlineData(6, 10, 7)]
-    public void Apply_TooSmallOrEmptyBuffer_LeavesPixelsUntouched(int width, int height, int kernelSize)
+    public void Apply_TooSmallOrEmptyBuffer_WithPreserveBorder_LeavesPixelsUntouched(int width, int height, int kernelSize)
     {
         PixelData[] pixels = CreateDeterministicPixels(width * height, seed: 123);
         PixelData[] expected = (PixelData[])pixels.Clone();
         var buffer = new ImageBuffer(width, height, pixels);
 
-        new MedianFilter(kernelSize).Apply(buffer);
+        new MedianFilter(kernelSize, BorderMode.Preserve).Apply(buffer);
 
         Assert.Equal(expected, buffer.Pixels);
+    }
+
+    [Theory]
+    [InlineData(1, 1, 3)]
+    [InlineData(2, 2, 3)]
+    [InlineData(4, 4, 5)]
+    [InlineData(6, 10, 7)]
+    public void Apply_SmallBuffer_WithClampAndReflect_MatchesBruteForceReference(int width, int height, int kernelSize)
+    {
+        PixelData[] source = CreateDeterministicPixels(width * height, seed: 123 + kernelSize);
+
+        foreach (BorderMode mode in new[] { BorderMode.Clamp, BorderMode.Reflect })
+        {
+            PixelData[] expected = BruteForceMedianReference(source, width, height, kernelSize, mode);
+            var buffer = new ImageBuffer(width, height, (PixelData[])source.Clone());
+
+            new MedianFilter(kernelSize, mode).Apply(buffer);
+
+            Assert.Equal(expected, buffer.Pixels);
+        }
     }
 
     [Theory]
@@ -134,12 +154,16 @@ public class MedianFilterTests
     public void Apply_MatchesBruteForceReferenceExactly(int kernelSize, int width, int height)
     {
         PixelData[] source = CreateDeterministicPixels(width * height, seed: kernelSize * 1009 + width);
-        PixelData[] expected = BruteForceMedianReference(source, width, height, kernelSize);
-        var buffer = new ImageBuffer(width, height, (PixelData[])source.Clone());
 
-        new MedianFilter(kernelSize).Apply(buffer);
+        foreach (BorderMode mode in new[] { BorderMode.Clamp, BorderMode.Reflect, BorderMode.Preserve })
+        {
+            PixelData[] expected = BruteForceMedianReference(source, width, height, kernelSize, mode);
+            var buffer = new ImageBuffer(width, height, (PixelData[])source.Clone());
 
-        Assert.Equal(expected, buffer.Pixels);
+            new MedianFilter(kernelSize, mode).Apply(buffer);
+
+            Assert.Equal(expected, buffer.Pixels);
+        }
     }
 
     [Theory]
@@ -193,28 +217,38 @@ public class MedianFilterTests
         return pixels;
     }
 
-    private static PixelData[] BruteForceMedianReference(PixelData[] src, int width, int height, int kernelSize)
+    private static PixelData[] BruteForceMedianReference(PixelData[] src, int width, int height, int kernelSize, BorderMode borderMode)
     {
         var dst = (PixelData[])src.Clone();
         int radius = kernelSize / 2;
         int n = kernelSize * kernelSize;
         int mid = n / 2;
 
+        if (borderMode == BorderMode.Preserve && (width < kernelSize || height < kernelSize))
+            return dst;
+
+        int yStart = borderMode == BorderMode.Preserve ? radius : 0;
+        int yEnd = borderMode == BorderMode.Preserve ? height - radius : height;
+        int xStart = borderMode == BorderMode.Preserve ? radius : 0;
+        int xEnd = borderMode == BorderMode.Preserve ? width - radius : width;
+
         byte[] rWin = new byte[n];
         byte[] gWin = new byte[n];
         byte[] bWin = new byte[n];
 
-        for (int y = radius; y < height - radius; y++)
+        for (int y = yStart; y < yEnd; y++)
         {
-            for (int x = radius; x < width - radius; x++)
+            for (int x = xStart; x < xEnd; x++)
             {
                 int idx = 0;
                 for (int ky = -radius; ky <= radius; ky++)
                 {
-                    int rowBase = (y + ky) * width;
+                    int sy = borderMode == BorderMode.Preserve ? y + ky : TestHelpers.ReferenceFilterOracles.MapCoord(y + ky, height, borderMode);
+                    int rowBase = sy * width;
                     for (int kx = -radius; kx <= radius; kx++)
                     {
-                        PixelData p = src[rowBase + x + kx];
+                        int sx = borderMode == BorderMode.Preserve ? x + kx : TestHelpers.ReferenceFilterOracles.MapCoord(x + kx, width, borderMode);
+                        PixelData p = src[rowBase + sx];
                         rWin[idx] = p.R;
                         gWin[idx] = p.G;
                         bWin[idx] = p.B;

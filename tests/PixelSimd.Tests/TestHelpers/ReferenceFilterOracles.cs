@@ -31,7 +31,22 @@ internal static class ReferenceFilterOracles
     public static ImageBuffer ReferenceSepia(ImageBuffer source) =>
         MapPixels(source, ApplySepiaPixel);
 
-    public static ImageBuffer ReferenceGaussian2D(ImageBuffer source, int size, double sigma)
+    public static int MapCoord(int coord, int length, BorderMode borderMode)
+    {
+        if ((uint)coord < (uint)length)
+            return coord;
+
+        if (borderMode == BorderMode.Clamp || length <= 1)
+            return coord < 0 ? 0 : length - 1;
+
+        int period = 2 * (length - 1);
+        int m = coord % period;
+        if (m < 0)
+            m += period;
+        return m >= length ? period - m : m;
+    }
+
+    public static ImageBuffer ReferenceGaussian2D(ImageBuffer source, int size, double sigma, BorderMode borderMode = BorderMode.Preserve)
     {
         var dst = TestImageFactory.Clone(source);
         var kernel = new double[size, size];
@@ -55,18 +70,29 @@ internal static class ReferenceFilterOracles
         double factor = 1.0 / sum;
         int w = source.Width;
         int h = source.Height;
+        if (w <= 0 || h <= 0)
+            return dst;
+        if (borderMode == BorderMode.Preserve && (w < size || h < size))
+            return dst;
 
-        Parallel.For(center, Math.Max(center, h - center), y =>
+        int yStart = borderMode == BorderMode.Preserve ? center : 0;
+        int yEnd = borderMode == BorderMode.Preserve ? h - center : h;
+        int xStart = borderMode == BorderMode.Preserve ? center : 0;
+        int xEnd = borderMode == BorderMode.Preserve ? w - center : w;
+
+        Parallel.For(yStart, yEnd, y =>
         {
-            for (int x = center; x < w - center; x++)
+            for (int x = xStart; x < xEnd; x++)
             {
                 double r = 0, g = 0, b = 0;
                 for (int ky = 0; ky < size; ky++)
                 {
-                    int py = (y + ky - center) * w;
+                    int sy = borderMode == BorderMode.Preserve ? y + ky - center : MapCoord(y + ky - center, h, borderMode);
+                    int py = sy * w;
                     for (int kx = 0; kx < size; kx++)
                     {
-                        var p = source.Pixels[py + (x + kx - center)];
+                        int sx = borderMode == BorderMode.Preserve ? x + kx - center : MapCoord(x + kx - center, w, borderMode);
+                        var p = source.Pixels[py + sx];
                         double k = kernel[ky, kx];
                         r += p.R * k;
                         g += p.G * k;
@@ -86,23 +112,34 @@ internal static class ReferenceFilterOracles
         return dst;
     }
 
-    public static ImageBuffer ReferenceBoxBlur3x3(ImageBuffer source)
+    public static ImageBuffer ReferenceBoxBlur3x3(ImageBuffer source, BorderMode borderMode = BorderMode.Preserve)
     {
         var dst = TestImageFactory.Clone(source);
         int w = source.Width;
         int h = source.Height;
+        if (w <= 0 || h <= 0)
+            return dst;
+        if (borderMode == BorderMode.Preserve && (w < 3 || h < 3))
+            return dst;
 
-        Parallel.For(1, Math.Max(1, h - 1), y =>
+        int yStart = borderMode == BorderMode.Preserve ? 1 : 0;
+        int yEnd = borderMode == BorderMode.Preserve ? h - 1 : h;
+        int xStart = borderMode == BorderMode.Preserve ? 1 : 0;
+        int xEnd = borderMode == BorderMode.Preserve ? w - 1 : w;
+
+        Parallel.For(yStart, yEnd, y =>
         {
-            for (int x = 1; x < w - 1; x++)
+            for (int x = xStart; x < xEnd; x++)
             {
                 int r = 0, g = 0, b = 0;
                 for (int ky = -1; ky <= 1; ky++)
                 {
-                    int py = (y + ky) * w;
+                    int sy = borderMode == BorderMode.Preserve ? y + ky : MapCoord(y + ky, h, borderMode);
+                    int py = sy * w;
                     for (int kx = -1; kx <= 1; kx++)
                     {
-                        var p = source.Pixels[py + (x + kx)];
+                        int sx = borderMode == BorderMode.Preserve ? x + kx : MapCoord(x + kx, w, borderMode);
+                        var p = source.Pixels[py + sx];
                         r += p.R;
                         g += p.G;
                         b += p.B;
@@ -117,24 +154,35 @@ internal static class ReferenceFilterOracles
         return dst;
     }
 
-    public static ImageBuffer ReferenceEdgeDetection3x3(ImageBuffer source)
+    public static ImageBuffer ReferenceEdgeDetection3x3(ImageBuffer source, BorderMode borderMode = BorderMode.Preserve)
     {
         var dst = TestImageFactory.Clone(source);
         int w = source.Width;
         int h = source.Height;
-        int[,] k = { { -1, -1, -1 }, { -1, 8, -1 }, { -1, -1, -1 } };
+        if (w <= 0 || h <= 0)
+            return dst;
+        if (borderMode == BorderMode.Preserve && (w < 3 || h < 3))
+            return dst;
 
-        Parallel.For(1, Math.Max(1, h - 1), y =>
+        int[,] k = { { -1, -1, -1 }, { -1, 8, -1 }, { -1, -1, -1 } };
+        int yStart = borderMode == BorderMode.Preserve ? 1 : 0;
+        int yEnd = borderMode == BorderMode.Preserve ? h - 1 : h;
+        int xStart = borderMode == BorderMode.Preserve ? 1 : 0;
+        int xEnd = borderMode == BorderMode.Preserve ? w - 1 : w;
+
+        Parallel.For(yStart, yEnd, y =>
         {
-            for (int x = 1; x < w - 1; x++)
+            for (int x = xStart; x < xEnd; x++)
             {
                 int r = 0, g = 0, b = 0;
                 for (int ky = 0; ky < 3; ky++)
                 {
-                    int py = (y + ky - 1) * w;
+                    int sy = borderMode == BorderMode.Preserve ? y + ky - 1 : MapCoord(y + ky - 1, h, borderMode);
+                    int py = sy * w;
                     for (int kx = 0; kx < 3; kx++)
                     {
-                        var p = source.Pixels[py + (x + kx - 1)];
+                        int sx = borderMode == BorderMode.Preserve ? x + kx - 1 : MapCoord(x + kx - 1, w, borderMode);
+                        var p = source.Pixels[py + sx];
                         int wgt = k[ky, kx];
                         r += p.R * wgt;
                         g += p.G * wgt;

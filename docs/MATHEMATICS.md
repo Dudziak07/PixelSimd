@@ -22,7 +22,22 @@ In memory (`[StructLayout(LayoutKind.Sequential, Size = 4)]`), channels are laid
 - **`AsciiConverter`** ignores the alpha channel and computes luminance from $(R, G, B)$ only.
 
 ### 1.3 Boundary Handling Policy
-- **Convolution filters & `MedianFilter`**: For a kernel of odd size $K \times K$ with radius $r = \lfloor K / 2 \rfloor$, only the interior region $[r, W - r - 1] \times [r, H - r - 1]$ is filtered; the outer $r$-pixel border retains its original pixel values. If $W < K$ or $H < K$, the filter is a no-op.
+- **Convolution filters & `MedianFilter` (`BorderMode`)**: Out-of-bounds coordinates along each axis of length $N \ge 1$ are resolved according to `BorderMode`:
+  - **`BorderMode.Clamp`** (default for `BoxBlurFilter`, `GaussianBlurFilter`, `SharpenFilter`, `UnsharpMaskFilter`, `MedianFilter`, and `ConvolutionFilterBase`):
+    $$
+    \phi_{\text{clamp}}(c, N) = \operatorname{clamp}(c,\, 0,\, N - 1)
+    $$
+    extending the edge pixel outward (`a | a b c d | d`).
+  - **`BorderMode.Reflect`** (default for `EdgeDetectionFilter` and `SobelEdgeFilter`):
+    $$
+    \phi_{\text{reflect}}(c, N) = \begin{cases}
+    0, & N = 1 \\
+    p - m, & m = (c \bmod p + p) \bmod p \ge N, \quad p = 2(N - 1) \\
+    m, & \text{otherwise}
+    \end{cases}
+    $$
+    reflecting coordinates around the edge pixel without duplicating it (`c b | a b c d | c b`, OpenCV `BORDER_REFLECT_101`).
+  - **`BorderMode.Preserve`**: Only the interior region $[r, W - r - 1] \times [r, H - r - 1]$ ($r = \lfloor K / 2 \rfloor$) is filtered; the outer $r$-pixel border retains its original pixel values, and if $W < K$ or $H < K$, the filter is a no-op.
 - **`ImageResizer`**: Source sampling coordinates are clamped to $[0, W_{\text{src}} - 1] \times [0, H_{\text{src}} - 1]$ (edge clamping).
 
 ---
@@ -173,10 +188,10 @@ For each destination pixel $(x, y)$, normalized coordinates are $\Delta x = (x -
 ## 6. Linear Convolution Filters (`PixelSimd.Filters.Convolution`)
 
 ### 6.1 General 2D Convolution (`ConvolutionFilterBase`)
-For an odd $K \times K$ kernel $M$ ($r = \lfloor K/2 \rfloor$), factor $f$, and bias $b$:
+For an odd $K \times K$ kernel $M$ ($r = \lfloor K/2 \rfloor$), factor $f$, bias $b$, and coordinate mapping $\phi$ determined by `BorderMode` (`Clamp` by default):
 
 $$
-S_c(x, y) = \sum_{k_y = -r}^{r} \sum_{k_x = -r}^{r} M[k_y + r,\, k_x + r] \cdot I_c(x + k_x,\, y + k_y)
+S_c(x, y) = \sum_{k_y = -r}^{r} \sum_{k_x = -r}^{r} M[k_y + r,\, k_x + r] \cdot I_c\!\big(\phi(x + k_x, W),\, \phi(y + k_y, H)\big)
 $$
 
 $$
@@ -253,10 +268,10 @@ $$
 
 ## 7. Non-Linear Rank Filter (`MedianFilter`)
 
-For odd `KernelSize` $K \in [3, 31]$, each channel $R, G, B$ is filtered independently over the $K \times K$ neighborhood (alpha preserved, outer $r = \lfloor K/2 \rfloor$ border unchanged):
+For odd `KernelSize` $K \in [3, 31]$, each channel $R, G, B$ is filtered independently over the $K \times K$ neighborhood using `BorderMode` (`Clamp` by default; alpha preserved):
 
 $$
-I'_c(x, y) = \operatorname{median}\!\big\{\, I_c(x + k_x, y + k_y) \;\big|\; -r \le k_x, k_y \le r \,\big\}
+I'_c(x, y) = \operatorname{median}\!\big\{\, I_c(\phi(x + k_x, W),\, \phi(y + k_y, H)) \;\big|\; -r \le k_x, k_y \le r \,\big\}
 $$
 
 - **$K = 3$**: Exact **19-comparator sorting network** (`Median9`) vectorized across `Vector512<byte>` (64 bytes) and `Vector256<byte>` (32 bytes).

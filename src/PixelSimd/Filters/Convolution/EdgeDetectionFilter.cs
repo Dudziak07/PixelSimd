@@ -7,6 +7,21 @@ namespace PixelSimd.Filters.Convolution;
 /// </summary>
 public sealed class EdgeDetectionFilter : ConvolutionFilterBase
 {
+    /// <summary>
+    /// Initializes a new <see cref="EdgeDetectionFilter"/> with <see cref="BorderMode.Reflect"/> border handling.
+    /// </summary>
+    public EdgeDetectionFilter() : base(BorderMode.Reflect)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new <see cref="EdgeDetectionFilter"/> with the specified border handling mode.
+    /// </summary>
+    /// <param name="borderMode">How out-of-bounds border pixels are handled.</param>
+    public EdgeDetectionFilter(BorderMode borderMode) : base(borderMode)
+    {
+    }
+
     /// <inheritdoc />
     protected override double[,] Kernel { get; } =
     {
@@ -22,6 +37,6 @@ public sealed class EdgeDetectionFilter : ConvolutionFilterBase
     public override void Apply(ImageBuffer buffer)
     {
         ArgumentNullException.ThrowIfNull(buffer);
-        ConvolutionSimdHelper.ApplyEdgeDetection3x3(buffer);
+        ConvolutionSimdHelper.ApplyEdgeDetection3x3(buffer, BorderMode);
     }
 }

@@ -86,19 +86,22 @@ PixelOperations.AccumulateHistogram(pixels, histogram);
 
 ### Convolution & Rank Filters (`PixelSimd.Filters.Convolution`, `PixelSimd.Filters`)
 
-All convolution filters and `MedianFilter` preserve alpha and leave the outer `radius = KernelSize / 2` border pixels unchanged.
+All convolution filters and `MedianFilter` preserve alpha and accept an optional `BorderMode` (`Clamp`, `Reflect`, or `Preserve`):
+- **`BorderMode.Clamp`** (default for `BoxBlurFilter`, `GaussianBlurFilter`, `SharpenFilter`, `UnsharpMaskFilter`, `MedianFilter`, and `ConvolutionFilterBase`) — clamps out-of-bounds coordinates to the nearest edge pixel (`a | a b c d | d`).
+- **`BorderMode.Reflect`** (default for `EdgeDetectionFilter` and `SobelEdgeFilter`) — reflects out-of-bounds coordinates around the edge pixel without duplicating it (`c b | a b c d | c b`).
+- **`BorderMode.Preserve`** — leaves the outer `radius = KernelSize / 2` border pixels unchanged (no-op if `Width < KernelSize` or `Height < KernelSize`).
 
 | Filter / Method | Fluent Extension | Parameters & Defaults | Description |
 | --- | --- | --- | --- |
-| `BoxBlurFilter` | `.BoxBlur()` | Fixed `3x3` | Normalized 3x3 box blur using exact integer division (`(sum * 7282) >> 16`). |
-| `GaussianBlurFilter` | `.GaussianBlur(...)` | `KernelSize = 5` (odd `[3, 63]`), `Sigma = 1.4` (`[0.1, 10.0]`), `FromSigma(sigma)` | Separable 1D Gaussian blur in `float32` SIMD. |
-| `EdgeDetectionFilter` | `.EdgeDetection()` | Fixed `3x3` | 8-connected Laplacian edge detector (`min(255, |9 * center - sum_3x3|)`). |
-| `SharpenFilter` | `.Sharpen()` | Fixed `3x3` | 4-connected Laplacian sharpening (`5 * center - (N + S + E + W)`). |
-| `SobelEdgeFilter` | `.SobelEdge()` | Fixed `3x3` | Sobel gradient magnitude `sqrt(Gx^2 + Gy^2)` on Rec. 601 luminance. |
-| `UnsharpMaskFilter` | `.UnsharpMask(...)` | `Sigma = 1.4` (`[0.1, 10.0]`), `Amount = 1.0` (`[0.0, 5.0]`), `Threshold = 0` (`[0, 255]`), `KernelSize = 11` (odd `[3, 63]`) | Fused single-pass Gaussian blur + thresholded detail boost (`orig + Amount * diff`). |
-| `MedianFilter` | `.Median(...)` | `KernelSize = 3` (odd `[3, 31]`) | 19-comparator SIMD sorting network (`3x3`); Perreault-Hebert O(1) CTMF (`5x5`–`31x31`). |
+| `BoxBlurFilter` | `.BoxBlur(...)` | Fixed `3x3`, `BorderMode = Clamp` | Normalized 3x3 box blur using exact integer division (`(sum * 7282) >> 16`). |
+| `GaussianBlurFilter` | `.GaussianBlur(...)` | `KernelSize = 5` (odd `[3, 63]`), `Sigma = 1.4` (`[0.1, 10.0]`), `FromSigma(...)`, `BorderMode = Clamp` | Separable 1D Gaussian blur in `float32` SIMD. |
+| `EdgeDetectionFilter` | `.EdgeDetection(...)` | Fixed `3x3`, `BorderMode = Reflect` | 8-connected Laplacian edge detector (`min(255, |9 * center - sum_3x3|)`). |
+| `SharpenFilter` | `.Sharpen(...)` | Fixed `3x3`, `BorderMode = Clamp` | 4-connected Laplacian sharpening (`5 * center - (N + S + E + W)`). |
+| `SobelEdgeFilter` | `.SobelEdge(...)` | Fixed `3x3`, `BorderMode = Reflect` | Sobel gradient magnitude `sqrt(Gx^2 + Gy^2)` on Rec. 601 luminance. |
+| `UnsharpMaskFilter` | `.UnsharpMask(...)` | `Sigma = 1.4` (`[0.1, 10.0]`), `Amount = 1.0` (`[0.0, 5.0]`), `Threshold = 0` (`[0, 255]`), `KernelSize = 11` (odd `[3, 63]`), `BorderMode = Clamp` | Fused single-pass Gaussian blur + thresholded detail boost (`orig + Amount * diff`). |
+| `MedianFilter` | `.Median(...)` | `KernelSize = 3` (odd `[3, 31]`), `BorderMode = Clamp` | 19-comparator SIMD sorting network (`3x3`); Perreault-Hebert O(1) CTMF (`5x5`–`31x31`). |
 
-> `ConvolutionFilterBase` is also public for implementing custom `KxK` convolution kernels.
+> `ConvolutionFilterBase` is also public for implementing custom `KxK` convolution kernels with configurable `BorderMode`.
 
 ### Resizer & Text Converter (`PixelSimd`)
 

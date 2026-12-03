@@ -8,6 +8,33 @@ namespace PixelSimd.Filters.Convolution;
 /// </summary>
 public abstract class ConvolutionFilterBase : IFilter
 {
+    private BorderMode _borderMode;
+
+    /// <summary>
+    /// Initializes a new <see cref="ConvolutionFilterBase"/> with <see cref="BorderMode.Clamp"/> border handling.
+    /// </summary>
+    protected ConvolutionFilterBase() : this(BorderMode.Clamp)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new <see cref="ConvolutionFilterBase"/> with the specified default border handling mode.
+    /// </summary>
+    /// <param name="defaultBorderMode">The border handling mode for out-of-bounds pixels.</param>
+    protected ConvolutionFilterBase(BorderMode defaultBorderMode)
+    {
+        _borderMode = ConvolutionSimdHelper.ValidateBorderMode(defaultBorderMode);
+    }
+
+    /// <summary>
+    /// Gets or sets how out-of-bounds pixels at image borders are handled.
+    /// </summary>
+    public BorderMode BorderMode
+    {
+        get => _borderMode;
+        set => _borderMode = ConvolutionSimdHelper.ValidateBorderMode(value);
+    }
+
     /// <summary>
     /// Gets the odd-sized square 2D convolution kernel.
     /// </summary>
@@ -40,8 +67,11 @@ public abstract class ConvolutionFilterBase : IFilter
         double[,] kernel2D = Kernel;
         int kernelSize = kernel2D.GetLength(0);
         int kernelOffset = kernelSize / 2;
+        BorderMode borderMode = _borderMode;
 
-        if (kernelSize <= 0 || kernel2D.GetLength(1) != kernelSize || width < kernelSize || height < kernelSize || pixels.Length < width * height)
+        if (kernelSize <= 0 || kernel2D.GetLength(1) != kernelSize || width <= 0 || height <= 0 || pixels.Length < width * height)
+            return;
+        if (borderMode == BorderMode.Preserve && (width < kernelSize || height < kernelSize))
             return;
 
         int kernelElements = kernelSize * kernelSize;
@@ -59,11 +89,12 @@ public abstract class ConvolutionFilterBase : IFilter
             double bias = Bias;
             bool useAbs = UseAbsoluteValue;
 
-            var (bandCount, seams) = ConvolutionSimdHelper.PrepareBands(
+            var (bandCount, seams, bottomTail, tailStartRow) = ConvolutionSimdHelper.PrepareBands(
                 pixels,
                 width,
                 height,
                 kernelOffset,
+                borderMode,
                 out int interiorStart,
                 out int interiorRows,
                 out int rowsPerBand,
@@ -76,20 +107,20 @@ public abstract class ConvolutionFilterBase : IFilter
             {
                 if (bandCount == 1)
                 {
-                    ProcessGenericBand(pixels, null, width, kernelSize, kernelOffset, flatKernel, factor, bias, useAbs, 0, 1, interiorStart, interiorStart + interiorRows);
+                    ProcessGenericBand(pixels, null, bottomTail, tailStartRow, width, height, kernelSize, kernelOffset, flatKernel, factor, bias, useAbs, borderMode, 0, 1, interiorStart, interiorStart + interiorRows);
                 }
                 else
                 {
                     Parallel.For(0, bandCount, bandIndex =>
                     {
                         ConvolutionSimdHelper.GetBandBounds(bandIndex, interiorStart, rowsPerBand, remainderRows, out int y0, out int y1);
-                        ProcessGenericBand(pixels, seams, width, kernelSize, kernelOffset, flatKernel, factor, bias, useAbs, bandIndex, bandCount, y0, y1);
+                        ProcessGenericBand(pixels, seams, bottomTail, tailStartRow, width, height, kernelSize, kernelOffset, flatKernel, factor, bias, useAbs, borderMode, bandIndex, bandCount, y0, y1);
                     });
                 }
             }
             finally
             {
-                ConvolutionSimdHelper.ReturnSeams(seams);
+                ConvolutionSimdHelper.ReturnBands(seams, bottomTail);
             }
         }
         finally
@@ -101,25 +132,35 @@ public abstract class ConvolutionFilterBase : IFilter
     private static void ProcessGenericBand(
         PixelData[] pixels,
         PixelData[][]? seams,
+        PixelData[]? bottomTail,
+        int tailStartRow,
         int width,
+        int height,
         int kernelSize,
         int kernelOffset,
         double[] flatKernel,
         double factor,
         double bias,
         bool useAbs,
+        BorderMode borderMode,
         int bandIndex,
         int bandCount,
         int y0,
         int y1)
     {
-        PixelData[] ring = ArrayPool<PixelData>.Shared.Rent(kernelSize * width);
+        bool includeBorders = borderMode != BorderMode.Preserve;
+        int paddedWidth = includeBorders ? width + 2 * kernelOffset : width;
+        int xStart = includeBorders ? 0 : kernelOffset;
+        int xEnd = includeBorders ? width : width - kernelOffset;
+
+        PixelData[] ring = ArrayPool<PixelData>.Shared.Rent(kernelSize * paddedWidth);
         try
         {
             for (int i = 0; i < kernelSize - 1; i++)
             {
-                ReadOnlySpan<PixelData> srcRow = ConvolutionSimdHelper.GetSourceRow(pixels, seams, width, kernelOffset, bandIndex, bandCount, y0, y1, y0 - kernelOffset + i);
-                srcRow.CopyTo(ring.AsSpan(i * width, width));
+                ReadOnlySpan<PixelData> srcRow = ConvolutionSimdHelper.GetSourceRow(
+                    pixels, seams, bottomTail, tailStartRow, width, height, kernelOffset, borderMode, bandIndex, bandCount, y0, y1, y0 - kernelOffset + i, out _);
+                CopyRowToRing(srcRow, ring.AsSpan(i * paddedWidth, paddedWidth), width, kernelOffset, borderMode);
             }
 
             int nextSlot = kernelSize - 1;
@@ -127,14 +168,16 @@ public abstract class ConvolutionFilterBase : IFilter
 
             for (int y = y0; y < y1; y++)
             {
-                ReadOnlySpan<PixelData> nextSrcRow = ConvolutionSimdHelper.GetSourceRow(pixels, seams, width, kernelOffset, bandIndex, bandCount, y0, y1, y + kernelOffset);
-                nextSrcRow.CopyTo(ring.AsSpan(nextSlot * width, width));
+                ReadOnlySpan<PixelData> nextSrcRow = ConvolutionSimdHelper.GetSourceRow(
+                    pixels, seams, bottomTail, tailStartRow, width, height, kernelOffset, borderMode, bandIndex, bandCount, y0, y1, y + kernelOffset, out _);
+                CopyRowToRing(nextSrcRow, ring.AsSpan(nextSlot * paddedWidth, paddedWidth), width, kernelOffset, borderMode);
 
                 Span<PixelData> dstRow = pixels.AsSpan(y * width, width);
 
-                for (int x = kernelOffset; x < width - kernelOffset; x++)
+                for (int x = xStart; x < xEnd; x++)
                 {
                     double sumR = 0, sumG = 0, sumB = 0;
+                    int ringX = includeBorders ? x : x - kernelOffset;
 
                     for (int ky = 0; ky < kernelSize; ky++)
                     {
@@ -142,7 +185,7 @@ public abstract class ConvolutionFilterBase : IFilter
                         if (slot >= kernelSize)
                             slot -= kernelSize;
 
-                        int ringOffset = slot * width + x - kernelOffset;
+                        int ringOffset = slot * paddedWidth + ringX;
                         int kOffset = ky * kernelSize;
 
                         for (int kx = 0; kx < kernelSize; kx++)
@@ -181,5 +224,27 @@ public abstract class ConvolutionFilterBase : IFilter
         {
             ArrayPool<PixelData>.Shared.Return(ring);
         }
+    }
+
+    private static void CopyRowToRing(
+        ReadOnlySpan<PixelData> srcRow,
+        Span<PixelData> ringRow,
+        int width,
+        int kernelOffset,
+        BorderMode borderMode)
+    {
+        if (borderMode == BorderMode.Preserve)
+        {
+            srcRow.CopyTo(ringRow);
+            return;
+        }
+
+        for (int i = 0; i < kernelOffset; i++)
+            ringRow[i] = srcRow[ConvolutionSimdHelper.MapCoordinate(i - kernelOffset, width, borderMode)];
+
+        srcRow.CopyTo(ringRow.Slice(kernelOffset, width));
+
+        for (int i = 0; i < kernelOffset; i++)
+            ringRow[kernelOffset + width + i] = srcRow[ConvolutionSimdHelper.MapCoordinate(width + i, width, borderMode)];
     }
 }
