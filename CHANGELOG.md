@@ -5,6 +5,17 @@ All notable changes to **PixelSimd** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-12-03
+
+### Added
+- **Configurable border handling (`BorderMode`)** for all spatial neighborhood filters (`Clamp`, `Reflect`, and `Preserve`), exposed via properties, constructors/`FromSigma`, and fluent `ImageBufferExtensions` parameters.
+- **Full-image border filtering** across `BoxBlurFilter`, `GaussianBlurFilter`, `SharpenFilter`, `EdgeDetectionFilter`, `SobelEdgeFilter`, `UnsharpMaskFilter`, `MedianFilter`, and `ConvolutionFilterBase` (including sub-kernel dimensions such as `1×1` and wide strip-tiled execution paths) while keeping interior SIMD loops branchless.
+- **`BorderModeTests`** verifying default modes, invalid enum validation, full-image 2D reference oracles across all modes, parallel seam/tail handling, and sub-kernel dimensions.
+
+### Changed
+- **Default border policy**: convolution, sharpening, and median filters now default to `BorderMode.Clamp` (`a | a b c d | d`), while edge-detection filters (`EdgeDetectionFilter`, `SobelEdgeFilter`) default to `BorderMode.Reflect` (`c b | a b c d | c b`, mirror-101) instead of leaving an unprocessed `radius` outer border. Pass `BorderMode.Preserve` to retain the `0.1.0` border behavior.
+- Updated `README.md` and `docs/MATHEMATICS.md` with boundary handling formulas, per-filter defaults, and package metadata badges.
+
 ## [0.1.0] - 2026-11-29
 
 Initial public release of **PixelSimd** — zero-dependency, zero-LOH-allocation, SIMD-accelerated (`AVX-512` / `AVX2` / `Vector128`) image processing library multi-targeting `.NET 8`, `.NET 9`, `.NET 10`, and `.NET 11`.

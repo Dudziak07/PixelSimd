@@ -8,7 +8,7 @@
     <RepositoryUrl>https://github.com/Dudziak07/PixelSimd</RepositoryUrl>
     <PackageProjectUrl>https://github.com/Dudziak07/PixelSimd</PackageProjectUrl>
     <RepositoryType>git</RepositoryType>
-    <Version>0.1.0</Version>
+    <Version>0.2.0</Version>
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
