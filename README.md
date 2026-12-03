@@ -1,9 +1,12 @@
 # PixelSimd
 
-[![NuGet](https://img.shields.io/nuget/v/PixelSimd.svg)](https://www.nuget.org/packages/PixelSimd)
-[![CI](https://img.shields.io/github/actions/workflow/status/Dudziak07/PixelSimd/ci.yml?branch=main&label=CI)](https://github.com/Dudziak07/PixelSimd/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/Dudziak07/PixelSimd/blob/main/LICENSE)
-[![.NET](https://img.shields.io/badge/.NET-8%20%7C%209%20%7C%2010%20%7C%2011-512BD4.svg)](https://dotnet.microsoft.com/)
+[![NuGet](https://img.shields.io/nuget/v/PixelSimd?style=flat-square&logo=nuget)](https://www.nuget.org/packages/PixelSimd)
+[![Downloads](https://img.shields.io/nuget/dt/PixelSimd?style=flat-square&logo=nuget)](https://www.nuget.org/packages/PixelSimd)
+[![.NET](https://img.shields.io/badge/.NET-8%20%7C%209%20%7C%2010%20%7C%2011-512BD4?style=flat-square)](https://dotnet.microsoft.com/)
+[![CI](https://img.shields.io/github/actions/workflow/status/Dudziak07/PixelSimd/ci.yml?branch=main&style=flat-square&logo=github&label=CI)](https://github.com/Dudziak07/PixelSimd/actions/workflows/ci.yml)
+[![Publish](https://img.shields.io/github/actions/workflow/status/Dudziak07/PixelSimd/publish.yml?style=flat-square&label=Publish)](https://github.com/Dudziak07/PixelSimd/actions/workflows/publish.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green?style=flat-square)](https://github.com/Dudziak07/PixelSimd/blob/main/LICENSE)
+[![Author](https://img.shields.io/badge/Author-Filip%20Dudziec-purple?style=flat-square&logo=github)](https://github.com/Dudziak07)
 
 Zero-allocation, SIMD-accelerated (`AVX-512` / `AVX2` / `Vector128`) pure .NET image processing library supporting `.NET 8`, `.NET 9`, `.NET 10`, and `.NET 11`.
 
