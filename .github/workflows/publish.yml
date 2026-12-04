@@ -65,11 +65,14 @@ jobs:
           fi
 
       - name: Pack NuGet package
+        shell: bash
+        env:
+          PACKAGE_VERSION: ${{ steps.ver.outputs.package_version }}
         run: >-
           dotnet pack src/PixelSimd/PixelSimd.csproj
           --configuration Release
           --no-restore
-          -p:Version=${{ steps.ver.outputs.package_version }}
+          -p:Version="$PACKAGE_VERSION"
           --output ./artifacts/nuget
 
       - name: Upload NuGet artifact
