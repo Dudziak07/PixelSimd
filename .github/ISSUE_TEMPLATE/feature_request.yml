@@ -1,0 +1,30 @@
+name: Feature Request
+description: Propose a new SIMD filter, resizer, converter, or API improvement.
+title: "feat: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Have an idea for **PixelSimd**? Remember the library invariants: **zero external dependencies**, **zero LOH allocations**, and **SIMD + portable scalar parity**.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Use Case / Motivation
+      description: What problem does this feature solve or what algorithm/workflow does it enable?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed API & Behavior
+      description: Suggested type/method signatures, parameters, edge-case / alpha / border behavior, and performance expectations.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives Considered
+      description: Any alternative designs or workarounds you have considered.
+    validations:
+      required: false

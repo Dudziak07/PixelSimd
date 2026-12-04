@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Report a Security Vulnerability
+    url: https://github.com/Dudziak07/PixelSimd/security/advisories/new
+    about: Please report unsafe memory access, buffer overflows, or security issues privately instead of opening a public issue.

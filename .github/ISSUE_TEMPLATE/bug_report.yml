@@ -1,0 +1,57 @@
+name: Bug Report
+description: Report a bug, incorrect pixel output, SIMD/scalar mismatch, or crash in PixelSimd.
+title: "fix: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for reporting an issue in **PixelSimd**! Please fill out the details below so we can reproduce it quickly.
+  - type: textarea
+    id: description
+    attributes:
+      label: Description
+      description: Clear and concise description of what the bug is and what you expected to happen.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Reproduction Steps / Minimal Code
+      description: Minimal code snippet, image dimensions, pixel format, and filter parameters.
+      render: csharp
+    validations:
+      required: true
+  - type: dropdown
+    id: tfm
+    attributes:
+      label: Target Framework (.NET)
+      options:
+        - net8.0
+        - net9.0
+        - net10.0
+        - net11.0
+    validations:
+      required: true
+  - type: input
+    id: package-version
+    attributes:
+      label: PixelSimd Version
+      placeholder: e.g. 0.2.0
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: OS & CPU Architecture / SIMD Capabilities
+      description: e.g. Windows 11 x64 (AVX2 / AVX-512), Linux x64, macOS Apple Silicon (ARM64 AdvSimd).
+      placeholder: e.g. Ubuntu 24.04 x64 (AVX2)
+    validations:
+      required: false
+  - type: textarea
+    id: actual-vs-expected
+    attributes:
+      label: Actual vs Expected Output / Exception
+      description: Stack trace, benchmark output, or pixel difference details.
+    validations:
+      required: false
