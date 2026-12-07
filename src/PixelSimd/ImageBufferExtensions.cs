@@ -1,3 +1,4 @@
+using System.Numerics;
 using PixelSimd.Filters;
 using PixelSimd.Filters.Convolution;
 using PixelSimd.Internal;
@@ -326,6 +327,43 @@ public static class ImageBufferExtensions
     }
 
     /// <summary>
+    /// Mirrors <paramref name="buffer"/> in place according to <paramref name="mode"/> and returns the same buffer for fluent chaining.
+    /// </summary>
+    /// <param name="buffer">The image buffer to process.</param>
+    /// <param name="mode">The axis or axes along which to mirror the image. Defaults to <see cref="FlipMode.Horizontal"/>.</param>
+    /// <returns>The same <see cref="ImageBuffer"/> instance for method chaining.</returns>
+    public static ImageBuffer Flip(this ImageBuffer buffer, FlipMode mode = FlipMode.Horizontal)
+    {
+        ArgumentNullException.ThrowIfNull(buffer);
+        new FlipFilter(mode).Apply(buffer);
+        return buffer;
+    }
+
+    /// <summary>
+    /// Mirrors <paramref name="buffer"/> horizontally (left-to-right) in place and returns the same buffer for fluent chaining.
+    /// </summary>
+    /// <param name="buffer">The image buffer to process.</param>
+    /// <returns>The same <see cref="ImageBuffer"/> instance for method chaining.</returns>
+    public static ImageBuffer FlipHorizontal(this ImageBuffer buffer)
+    {
+        ArgumentNullException.ThrowIfNull(buffer);
+        new FlipFilter(FlipMode.Horizontal).Apply(buffer);
+        return buffer;
+    }
+
+    /// <summary>
+    /// Mirrors <paramref name="buffer"/> vertically (top-to-bottom) in place and returns the same buffer for fluent chaining.
+    /// </summary>
+    /// <param name="buffer">The image buffer to process.</param>
+    /// <returns>The same <see cref="ImageBuffer"/> instance for method chaining.</returns>
+    public static ImageBuffer FlipVertical(this ImageBuffer buffer)
+    {
+        ArgumentNullException.ThrowIfNull(buffer);
+        new FlipFilter(FlipMode.Vertical).Apply(buffer);
+        return buffer;
+    }
+
+    /// <summary>
     /// Resizes <paramref name="buffer"/> to <paramref name="newWidth"/>, computing height with a 0.5 character aspect-ratio correction factor
     /// using <see cref="ResizeMode.NearestNeighbor"/>.
     /// </summary>
@@ -379,6 +417,141 @@ public static class ImageBufferExtensions
     {
         ArgumentNullException.ThrowIfNull(buffer);
         return ImageResizer.Resize(buffer, newWidth, newHeight, mode);
+    }
+
+    /// <summary>
+    /// Rotates <paramref name="buffer"/> 90 degrees clockwise and returns a new <see cref="ImageBuffer"/>.
+    /// </summary>
+    /// <param name="buffer">The source image buffer.</param>
+    /// <returns>A newly allocated rotated <see cref="ImageBuffer"/> of dimensions <c>(Height, Width)</c>, or <paramref name="buffer"/> if empty.</returns>
+    public static ImageBuffer Rotate90(this ImageBuffer buffer)
+    {
+        ArgumentNullException.ThrowIfNull(buffer);
+        return ImageTransformer.Rotate90(buffer);
+    }
+
+    /// <summary>
+    /// Rotates <paramref name="buffer"/> 180 degrees and returns a new <see cref="ImageBuffer"/>.
+    /// </summary>
+    /// <param name="buffer">The source image buffer.</param>
+    /// <returns>A newly allocated rotated <see cref="ImageBuffer"/> of the same dimensions, or <paramref name="buffer"/> if empty.</returns>
+    public static ImageBuffer Rotate180(this ImageBuffer buffer)
+    {
+        ArgumentNullException.ThrowIfNull(buffer);
+        return ImageTransformer.Rotate180(buffer);
+    }
+
+    /// <summary>
+    /// Rotates <paramref name="buffer"/> 270 degrees clockwise (90 degrees counter-clockwise) and returns a new <see cref="ImageBuffer"/>.
+    /// </summary>
+    /// <param name="buffer">The source image buffer.</param>
+    /// <returns>A newly allocated rotated <see cref="ImageBuffer"/> of dimensions <c>(Height, Width)</c>, or <paramref name="buffer"/> if empty.</returns>
+    public static ImageBuffer Rotate270(this ImageBuffer buffer)
+    {
+        ArgumentNullException.ThrowIfNull(buffer);
+        return ImageTransformer.Rotate270(buffer);
+    }
+
+    /// <summary>
+    /// Transposes <paramref name="buffer"/> across its main diagonal and returns a new <see cref="ImageBuffer"/>.
+    /// </summary>
+    /// <param name="buffer">The source image buffer.</param>
+    /// <returns>A newly allocated transposed <see cref="ImageBuffer"/> of dimensions <c>(Height, Width)</c>, or <paramref name="buffer"/> if empty.</returns>
+    public static ImageBuffer Transpose(this ImageBuffer buffer)
+    {
+        ArgumentNullException.ThrowIfNull(buffer);
+        return ImageTransformer.Transpose(buffer);
+    }
+
+    /// <summary>
+    /// Transposes <paramref name="buffer"/> across its anti-diagonal and returns a new <see cref="ImageBuffer"/>.
+    /// </summary>
+    /// <param name="buffer">The source image buffer.</param>
+    /// <returns>A newly allocated anti-transposed <see cref="ImageBuffer"/> of dimensions <c>(Height, Width)</c>, or <paramref name="buffer"/> if empty.</returns>
+    public static ImageBuffer AntiTranspose(this ImageBuffer buffer)
+    {
+        ArgumentNullException.ThrowIfNull(buffer);
+        return ImageTransformer.AntiTranspose(buffer);
+    }
+
+    /// <summary>
+    /// Rotates <paramref name="buffer"/> clockwise by <paramref name="angleDegrees"/> around its center and returns a new <see cref="ImageBuffer"/>.
+    /// </summary>
+    /// <param name="buffer">The source image buffer.</param>
+    /// <param name="angleDegrees">Clockwise rotation angle in degrees.</param>
+    /// <param name="mode">
+    /// The resampling algorithm to use. <see cref="ResizeMode.Area"/> is treated as <see cref="ResizeMode.Bilinear"/>.
+    /// Defaults to <see cref="ResizeMode.Bilinear"/>.
+    /// </param>
+    /// <param name="expand">
+    /// If <see langword="true"/>, expands output dimensions to bound the rotated image; if <see langword="false"/>, preserves source dimensions.
+    /// Defaults to <see langword="true"/>.
+    /// </param>
+    /// <param name="background">Fill color for destination pixels outside the rotated source region. Defaults to transparent black.</param>
+    /// <returns>A newly allocated rotated <see cref="ImageBuffer"/>, or <paramref name="buffer"/> if empty.</returns>
+    public static ImageBuffer Rotate(
+        this ImageBuffer buffer,
+        double angleDegrees,
+        ResizeMode mode = ResizeMode.Bilinear,
+        bool expand = true,
+        PixelData background = default)
+    {
+        ArgumentNullException.ThrowIfNull(buffer);
+        return ImageTransformer.Rotate(buffer, angleDegrees, mode, expand, background);
+    }
+
+    /// <summary>
+    /// Shears <paramref name="buffer"/> around its center by <paramref name="angleXDegrees"/> horizontally and <paramref name="angleYDegrees"/> vertically
+    /// and returns a new <see cref="ImageBuffer"/>.
+    /// </summary>
+    /// <param name="buffer">The source image buffer.</param>
+    /// <param name="angleXDegrees">Horizontal shear angle in degrees, strictly within <c>(-89, 89)</c>.</param>
+    /// <param name="angleYDegrees">Vertical shear angle in degrees, strictly within <c>(-89, 89)</c>. Defaults to <c>0.0</c>.</param>
+    /// <param name="mode">
+    /// The resampling algorithm to use. <see cref="ResizeMode.Area"/> is treated as <see cref="ResizeMode.Bilinear"/>.
+    /// Defaults to <see cref="ResizeMode.Bilinear"/>.
+    /// </param>
+    /// <param name="expand">
+    /// If <see langword="true"/>, expands output dimensions to bound the sheared image corners; if <see langword="false"/>, preserves source dimensions.
+    /// Defaults to <see langword="true"/>.
+    /// </param>
+    /// <param name="background">Fill color for destination pixels outside the sheared source region. Defaults to transparent black.</param>
+    /// <returns>A newly allocated sheared <see cref="ImageBuffer"/>, or <paramref name="buffer"/> if empty.</returns>
+    public static ImageBuffer Shear(
+        this ImageBuffer buffer,
+        double angleXDegrees,
+        double angleYDegrees = 0.0,
+        ResizeMode mode = ResizeMode.Bilinear,
+        bool expand = true,
+        PixelData background = default)
+    {
+        ArgumentNullException.ThrowIfNull(buffer);
+        return ImageTransformer.Shear(buffer, angleXDegrees, angleYDegrees, mode, expand, background);
+    }
+
+    /// <summary>
+    /// Applies a general forward 2D affine transformation <c>dst = src * matrix</c> to <paramref name="buffer"/> and returns a new <see cref="ImageBuffer"/>.
+    /// </summary>
+    /// <param name="buffer">The source image buffer.</param>
+    /// <param name="matrix">The forward 3x2 row-vector affine matrix.</param>
+    /// <param name="outputWidth">Optional destination width in pixels (must be at least 1 if specified). Defaults to <c>buffer.Width</c>.</param>
+    /// <param name="outputHeight">Optional destination height in pixels (must be at least 1 if specified). Defaults to <c>buffer.Height</c>.</param>
+    /// <param name="mode">
+    /// The resampling algorithm to use. <see cref="ResizeMode.Area"/> is treated as <see cref="ResizeMode.Bilinear"/>.
+    /// Defaults to <see cref="ResizeMode.Bilinear"/>.
+    /// </param>
+    /// <param name="background">Fill color for destination pixels outside the transformed source region. Defaults to transparent black.</param>
+    /// <returns>A newly allocated transformed <see cref="ImageBuffer"/>, or <paramref name="buffer"/> if empty.</returns>
+    public static ImageBuffer TransformAffine(
+        this ImageBuffer buffer,
+        Matrix3x2 matrix,
+        int? outputWidth = null,
+        int? outputHeight = null,
+        ResizeMode mode = ResizeMode.Bilinear,
+        PixelData background = default)
+    {
+        ArgumentNullException.ThrowIfNull(buffer);
+        return ImageTransformer.TransformAffine(buffer, matrix, outputWidth, outputHeight, mode, background);
     }
 
     /// <summary>

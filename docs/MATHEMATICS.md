@@ -17,7 +17,8 @@ In memory (`[StructLayout(LayoutKind.Sequential, Size = 4)]`), channels are laid
 
 ### 1.2 Alpha Channel Policy
 - **Color, point, LUT, noise, convolution, and rank filters** preserve the source alpha channel $A$ unchanged.
-- **`ImageResizer`** interpolates all four channels $(R, G, B, A)$ identically.
+- **`FlipFilter` and lossless `ImageTransformer` operations (`Flip`, `Rotate90`, `Rotate180`, `Rotate270`, `Transpose`, `AntiTranspose`)** permute pixels losslessly, preserving $(R, G, B, A)$ identically.
+- **`ImageResizer` and resampled `ImageTransformer` operations (`Rotate`, `Shear`, `TransformAffine`)** interpolate all four channels $(R, G, B, A)$ identically (`ImageTransformer` fills out-of-bounds pixels with `background`, defaulting to `(0, 0, 0, 0)`).
 - **`FisheyeFilter`** copies $(R, G, B, A)$ from the nearest source pixel inside the unit disk and fills pixels outside the unit disk with opaque black $(0, 0, 0, 255)$.
 - **`AsciiConverter`** ignores the alpha channel and computes luminance from $(R, G, B)$ only.
 
@@ -39,6 +40,7 @@ In memory (`[StructLayout(LayoutKind.Sequential, Size = 4)]`), channels are laid
     reflecting coordinates around the edge pixel without duplicating it (`c b | a b c d | c b`, OpenCV `BORDER_REFLECT_101`).
   - **`BorderMode.Preserve`**: Only the interior region $[r, W - r - 1] \times [r, H - r - 1]$ ($r = \lfloor K / 2 \rfloor$) is filtered; the outer $r$-pixel border retains its original pixel values, and if $W < K$ or $H < K$, the filter is a no-op.
 - **`ImageResizer`**: Source sampling coordinates are clamped to $[0, W_{\text{src}} - 1] \times [0, H_{\text{src}} - 1]$ (edge clamping).
+- **`ImageTransformer` (`Rotate`, `Shear`, `TransformAffine`)**: Inverse-mapped source coordinates outside $[-0.5, W_{\text{src}} - 0.5] \times [-0.5, H_{\text{src}} - 0.5]$ are filled with `background`. Inside that domain, interpolation neighbor indices are clamped to $[0, W_{\text{src}} - 1] \times [0, H_{\text{src}} - 1]$.
 
 ---
 
@@ -335,7 +337,73 @@ $$
 
 ---
 
-## 9. ASCII Art Conversion (`AsciiConverter`)
+## 9. Geometric Transformations (`FlipFilter`, `ImageTransformer`)
+
+### 9.1 Orthogonal Flips, Rotations & Transposes
+For an image of dimensions $W \times H$ and pixel coordinates $(x, y) \in \{0, \dots, W - 1\} \times \{0, \dots, H - 1\}$:
+
+| Operation | Output Dimensions | Forward Mapping $(x, y) \mapsto (x', y')$ |
+| --- | --- | --- |
+| `FlipMode.Horizontal` | $W \times H$ | $(W - 1 - x,\; y)$ |
+| `FlipMode.Vertical` | $W \times H$ | $(x,\; H - 1 - y)$ |
+| `FlipMode.Both` / `Rotate180` | $W \times H$ | $(W - 1 - x,\; H - 1 - y)$ |
+| `Rotate90` | $H \times W$ | $(H - 1 - y,\; x)$ |
+| `Rotate270` | $H \times W$ | $(y,\; W - 1 - x)$ |
+| `Transpose` | $H \times W$ | $(y,\; x)$ |
+| `AntiTranspose` | $H \times W$ | $(H - 1 - y,\; W - 1 - x)$ |
+
+- `FlipFilter` mutates the buffer in place using SIMD `Vector512<uint>` / `Vector256<uint>` / `Vector128<uint>` element reversal (`Horizontal`, `Both`) and register-only SIMD row swaps (`Vertical`).
+- `Transpose`, `AntiTranspose`, `Rotate90`, and `Rotate270` execute via cache-blocked $16 \times 16$ tiled `Avx2` $8 \times 8$ and `Sse2` $4 \times 4$ `uint` transposes.
+
+### 9.2 General 2D Affine Transform (`TransformAffine`)
+Given an invertible $3 \times 2$ row-vector affine matrix $M$ defining forward mapping $[x', y'] = [x, y, 1] M$, `TransformAffine` computes $M^{-1}$ and maps each destination pixel $(d_x, d_y)$ to source coordinates:
+
+$$
+x_{\text{src}} = d_x M^{-1}_{11} + d_y M^{-1}_{21} + M^{-1}_{31}, \qquad
+y_{\text{src}} = d_x M^{-1}_{12} + d_y M^{-1}_{22} + M^{-1}_{32}
+$$
+
+Each scanline is analytically clipped against $[-0.5, W_{\text{src}} - 0.5] \times [-0.5, H_{\text{src}} - 0.5]$; out-of-bounds margins are filled with `background`, and in-bounds pixels are sampled with neighbor indices clamped to $[0, W_{\text{src}} - 1] \times [0, H_{\text{src}} - 1]$:
+- **`ResizeMode.NearestNeighbor`**: $(i_x, i_y) = (\operatorname{clamp}(\lfloor x_{\text{src}} + 0.5 \rfloor, 0, W_{\text{src}} - 1),\; \operatorname{clamp}(\lfloor y_{\text{src}} + 0.5 \rfloor, 0, H_{\text{src}} - 1))$.
+- **`ResizeMode.Bilinear`** (and **`ResizeMode.Area`**, aliased to Bilinear for 2D warps): $2 \times 2$ interpolation with fractional weights $f_x = x_{\text{src}} - \lfloor x_{\text{src}} \rfloor$, $f_y = y_{\text{src}} - \lfloor y_{\text{src}} \rfloor$.
+- **`ResizeMode.Bicubic`**: $4 \times 4$ Catmull–Rom interpolation ($a = -0.5$) across all four channels $(R, G, B, A)$, rounded via $\lfloor \operatorname{clamp}(v, 0, 255) + 0.5 \rfloor$.
+
+### 9.3 Arbitrary-Angle Rotation (`Rotate`)
+For clockwise rotation angle $\theta = \text{angleDegrees} \cdot \frac{\pi}{180}$:
+- Multiples of $90^\circ$ within $10^{-9}$ after modulo $360^\circ$ fast-path directly to `Clone`, `Rotate90`, `Rotate180`, or `Rotate270` when `expand` is true, `W_{\text{src}} = H_{\text{src}}`, or angle $\equiv 0^\circ / 180^\circ$.
+- When `expand` is true, output dimensions bound the rotated pixel rectangle:
+  $$
+  W_{\text{dst}} = \max\!\left(1,\; \lceil |W_{\text{src}} \cos\theta| + |H_{\text{src}} \sin\theta| \rceil\right), \qquad
+  H_{\text{dst}} = \max\!\left(1,\; \lceil |W_{\text{src}} \sin\theta| + |H_{\text{src}} \cos\theta| \rceil\right)
+  $$
+  When `expand` is false, $W_{\text{dst}} = W_{\text{src}}$ and $H_{\text{dst}} = H_{\text{src}}$.
+- Inverse mapping aligns output center $(c_{x,\text{out}}, c_{y,\text{out}}) = \left(\frac{W_{\text{dst}} - 1}{2}, \frac{H_{\text{dst}} - 1}{2}\right)$ to input center $(c_{x,\text{in}}, c_{y,\text{in}}) = \left(\frac{W_{\text{src}} - 1}{2}, \frac{H_{\text{src}} - 1}{2}\right)$:
+  $$
+  \begin{bmatrix} x_{\text{src}} - c_{x,\text{in}} \\ y_{\text{src}} - c_{y,\text{in}} \end{bmatrix}
+  =
+  \begin{bmatrix} \cos\theta & \sin\theta \\ -\sin\theta & \cos\theta \end{bmatrix}
+  \begin{bmatrix} d_x - c_{x,\text{out}} \\ d_y - c_{y,\text{out}} \end{bmatrix}
+  $$
+
+### 9.4 Shear / Skew (`Shear`)
+Given shear angles $\alpha_x, \alpha_y \in (-89^\circ, 89^\circ)$ with $k_x = \tan(\alpha_x \frac{\pi}{180})$, $k_y = \tan(\alpha_y \frac{\pi}{180})$, and $\Delta = 1 - k_x k_y \neq 0$, the forward centered shear is $x' = x + k_x y$, $y' = y + k_y x$:
+- When `expand` is true:
+  $$
+  W_{\text{dst}} = \max\!\left(1,\; \lceil W_{\text{src}} + |k_x|\,H_{\text{src}} \rceil\right), \qquad
+  H_{\text{dst}} = \max\!\left(1,\; \lceil H_{\text{src}} + |k_y|\,W_{\text{src}} \rceil\right)
+  $$
+- Inverse mapping around $(c_{x,\text{in}}, c_{y,\text{in}})$ and $(c_{x,\text{out}}, c_{y,\text{out}})$:
+  $$
+  \begin{bmatrix} x_{\text{src}} - c_{x,\text{in}} \\ y_{\text{src}} - c_{y,\text{in}} \end{bmatrix}
+  =
+  \frac{1}{1 - k_x k_y}
+  \begin{bmatrix} 1 & -k_x \\ -k_y & 1 \end{bmatrix}
+  \begin{bmatrix} d_x - c_{x,\text{out}} \\ d_y - c_{y,\text{out}} \end{bmatrix}
+  $$
+
+---
+
+## 10. ASCII Art Conversion (`AsciiConverter`)
 
 Given `BlockSize` $b = \max(1, \text{BlockSize})$ and `FontAspectRatio` $\rho \in [0.1, 4.0]$ (default $0.47$):
 
@@ -363,7 +431,7 @@ Ramps (`AsciiCharacterRamps`):
 
 ---
 
-## 10. References
+## 11. References
 
 1. **Otsu, N.** (1979). *A Threshold Selection Method from Gray-Level Histograms*. IEEE Transactions on Systems, Man, and Cybernetics, 9(1), 62–66.
 2. **Ridler, T. W., & Calvard, S.** (1978). *Picture Thresholding Using an Iterative Selection Method*. IEEE Transactions on Systems, Man, and Cybernetics, 8(8), 630–632.

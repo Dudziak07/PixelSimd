@@ -87,6 +87,7 @@ PixelOperations.AccumulateHistogram(pixels, histogram);
 | `BinaryFilter` | `.Binarize(...)` | `SelectedMethod = Manual` (fluent: `Otsu`), `ManualThreshold = 128` (`[0, 255]`), `PercentBlack = 0.5` (`[0.0, 1.0]`) | Thresholding via `Manual`, `PercentBlack` (p-tile), `MeanIterative` (ISODATA), or `Otsu`. |
 | `GaussianNoiseFilter` | `.GaussianNoise(...)` | `Sigma = 0.05` (`[0.0, 1.0]`), `Seed = 0`, `Monochrome = false` | Deterministic thread-count-independent AWGN (`xoshiro128+` / `xoroshiro128++` + Box-Muller). |
 | `FisheyeFilter` | `.Fisheye(...)` | `Strength = 1.0` | Radial power-law barrel/pincushion warp; fills outside unit disk with opaque black. |
+| `FlipFilter` | `.Flip(...)`, `.FlipHorizontal()`, `.FlipVertical()` | `Mode = FlipMode.Horizontal` (`Horizontal`, `Vertical`, `Both`) | In-place SIMD mirroring via `Vector512`/`Vector256`/`Vector128` shuffle and register row swaps; preserves alpha. |
 
 ### Convolution & Rank Filters (`PixelSimd.Filters.Convolution`, `PixelSimd.Filters`)
 
@@ -107,10 +108,16 @@ All convolution filters and `MedianFilter` preserve alpha and accept an optional
 
 > `ConvolutionFilterBase` is also public for implementing custom `KxK` convolution kernels with configurable `BorderMode`.
 
-### Resizer & Text Converter (`PixelSimd`)
+### Geometric Transforms, Resizer & Text Converter (`PixelSimd`)
 
-| Type | Fluent Extension | Modes & Parameters | Description |
+| Type / Method | Fluent Extension | Modes & Parameters | Description |
 | --- | --- | --- | --- |
+| `ImageTransformer.Flip` | — *(in-place via `.Flip(...)`)* | `FlipMode`: `Horizontal`, `Vertical`, `Both` | Out-of-place single-pass SIMD copy mirrored along the selected axis or axes. |
+| `ImageTransformer.Rotate90` / `180` / `270` | `.Rotate90()` / `.Rotate180()` / `.Rotate270()` | Lossless orthogonal angles | Cache-blocked `16x16` tiled `Avx2` 8×8 / `Sse2` 4×4 rotations (`180°` uses SIMD element reversal). |
+| `ImageTransformer.Transpose` / `AntiTranspose` | `.Transpose()` / `.AntiTranspose()` | Main & anti-diagonal reflections | Cache-blocked `16x16` tiled `Avx2` 8×8 / `Sse2` 4×4 diagonal transposes. |
+| `ImageTransformer.Rotate` | `.Rotate(...)` | `angleDegrees`, `ResizeMode` (`Area` → `Bilinear`), `expand = true`, `background = default` | Clockwise center rotation with 90°-multiple fast-paths, scanline clipping, and RGBA resampling. |
+| `ImageTransformer.Shear` | `.Shear(...)` | `angleXDegrees`, `angleYDegrees` in `(-89, 89)`, `ResizeMode`, `expand = true`, `background = default` | Centered 2D horizontal/vertical shear with optional bounding-box expansion. |
+| `ImageTransformer.TransformAffine` | `.TransformAffine(...)` | `Matrix3x2 matrix`, optional `outputWidth`/`outputHeight`, `ResizeMode`, `background = default` | General forward `dst = src * matrix` transform via matrix inversion and RGBA resampling. |
 | `ImageResizer` | `.Resize(...)` | `ResizeMode`: `NearestNeighbor`, `Bilinear`, `Bicubic` (Catmull-Rom `a = -0.5`), `Area` | Zero-LOH strip-tiled resampling across all 4 RGBA channels with edge clamping. |
 | `AsciiConverter` | `.ToAscii(...)` | `AsciiMode`: `Binary` (2), `Simple` (10), `Full` (66); `BlockSize = 2`, `Invert = false`, `FontAspectRatio = 0.47` (`[0.1, 4.0]`) | SIMD full-cell Rec. 601 block averaging with pooled `char[]` buffers. |
 
