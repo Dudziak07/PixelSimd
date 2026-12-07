@@ -83,6 +83,7 @@ PixelOperations.AccumulateHistogram(pixels, histogram);
 | `ChannelFilter` | `.FilterChannel(...)` | `SelectedChannel = ChannelSelector.R` (`R`, `G`, `B`) | Isolates a single RGB channel via bitwise mask; preserves alpha. |
 | `SwapChannelsFilter` | `.SwapChannels(...)` | `SelectedMode = SwapMode.RB` (`RB`, `RG`, `GB`) | Swaps a pair of RGB channels via SIMD byte shuffle; preserves alpha. |
 | `BrightnessContrastFilter` | `.BrightnessContrast(...)` | `Brightness = 0` (`[-255, 255]`), `Contrast = 1.0` (`[0.0, 3.0]`) | 256-entry LUT transform `(i - 128) * Contrast + 128 + Brightness`. |
+| `GammaFilter` | `.Gamma(...)` | `Gamma = 1.0` (`[0.01, 10.0]`) | 256-entry LUT power-law gamma correction `255 * (i / 255)^(1 / Gamma)`; preserves alpha. |
 | `BinaryFilter` | `.Binarize(...)` | `SelectedMethod = Manual` (fluent: `Otsu`), `ManualThreshold = 128` (`[0, 255]`), `PercentBlack = 0.5` (`[0.0, 1.0]`) | Thresholding via `Manual`, `PercentBlack` (p-tile), `MeanIterative` (ISODATA), or `Otsu`. |
 | `GaussianNoiseFilter` | `.GaussianNoise(...)` | `Sigma = 0.05` (`[0.0, 1.0]`), `Seed = 0`, `Monochrome = false` | Deterministic thread-count-independent AWGN (`xoshiro128+` / `xoroshiro128++` + Box-Muller). |
 | `FisheyeFilter` | `.Fisheye(...)` | `Strength = 1.0` | Radial power-law barrel/pincushion warp; fills outside unit disk with opaque black. |

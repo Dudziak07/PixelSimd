@@ -145,6 +145,19 @@ public static class ImageBufferExtensions
     }
 
     /// <summary>
+    /// Applies gamma correction to <paramref name="buffer"/> in place while preserving alpha.
+    /// </summary>
+    /// <param name="buffer">The image buffer to process.</param>
+    /// <param name="gamma">Gamma exponent, clamped to [0.01, 10.0] (NaN maps to 1.0). Defaults to 1.0.</param>
+    /// <returns>The same <see cref="ImageBuffer"/> instance for method chaining.</returns>
+    public static ImageBuffer Gamma(this ImageBuffer buffer, double gamma = 1.0)
+    {
+        ArgumentNullException.ThrowIfNull(buffer);
+        new GammaFilter(gamma).Apply(buffer);
+        return buffer;
+    }
+
+    /// <summary>
     /// Binarizes <paramref name="buffer"/> in place using the specified thresholding method while preserving alpha.
     /// </summary>
     /// <param name="buffer">The image buffer to process.</param>
