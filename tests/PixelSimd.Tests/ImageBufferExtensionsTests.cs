@@ -70,6 +70,7 @@ public class ImageBufferExtensionsTests
         Assert.Throws<ArgumentNullException>(() => nullBuffer.Apply(new NegativeFilter()));
         Assert.Throws<ArgumentNullException>(() => nullBuffer.Apply(new NegativeFilter(), new GrayscaleFilter()));
         Assert.Throws<ArgumentNullException>(() => nullBuffer.Negative());
+        Assert.Throws<ArgumentNullException>(() => nullBuffer.Gamma());
         Assert.Throws<ArgumentNullException>(() => nullBuffer.Flip());
         Assert.Throws<ArgumentNullException>(() => nullBuffer.FlipHorizontal());
         Assert.Throws<ArgumentNullException>(() => nullBuffer.FlipVertical());
