@@ -101,6 +101,15 @@ $$
 
 If $B = 0$ and $|C - 1.0| < 10^{-6}$, the filter is a no-op.
 
+### 2.6 Gamma Correction (`GammaFilter`)
+For gamma exponent $\gamma \in [0.01, 10.0]$ (`NaN` maps to `1.0`), a 256-entry lookup table (LUT) is precomputed and applied to $R$, $G$, and $B$ via `PixelOperations.ApplyLut` while preserving $A$:
+
+$$
+\text{LUT}[i] = \operatorname{clamp}\!\left(\operatorname{round}\!\left(255 \cdot \left(\frac{i}{255}\right)^{1 / \gamma}\right),\; 0,\; 255\right), \quad i \in \{0, \dots, 255\}
+$$
+
+Values $\gamma > 1.0$ brighten midtones, $\gamma < 1.0$ darken midtones, and endpoints $0$ and $255$ remain fixed. If $|\gamma - 1.0| < 10^{-6}$, the filter is a no-op.
+
 ---
 
 ## 3. Thresholding & Binarization (`BinaryFilter`)

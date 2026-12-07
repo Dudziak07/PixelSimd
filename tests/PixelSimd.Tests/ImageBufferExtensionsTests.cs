@@ -69,6 +69,7 @@ public class ImageBufferExtensionsTests
         Assert.Throws<ArgumentNullException>(() => nullBuffer.Apply(new NegativeFilter()));
         Assert.Throws<ArgumentNullException>(() => nullBuffer.Apply(new NegativeFilter(), new GrayscaleFilter()));
         Assert.Throws<ArgumentNullException>(() => nullBuffer.Negative());
+        Assert.Throws<ArgumentNullException>(() => nullBuffer.Gamma());
         Assert.Throws<ArgumentNullException>(() => nullBuffer.Resize(10));
         Assert.Throws<ArgumentNullException>(() => nullBuffer.Resize(10, 10));
         Assert.Throws<ArgumentNullException>(() => nullBuffer.ToAscii());
