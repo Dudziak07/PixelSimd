@@ -80,10 +80,12 @@ public static class ImageResizer
         return ResizeDispatch(source, newWidth, newHeight, mode);
     }
 
-    private static void ValidateResizeMode(ResizeMode mode)
+    internal static void ValidateResizeMode(
+        ResizeMode mode,
+        [CallerArgumentExpression(nameof(mode))] string? paramName = null)
     {
         if ((uint)mode > (uint)ResizeMode.Area)
-            throw new ArgumentOutOfRangeException(nameof(mode), mode, "Unsupported resize mode.");
+            throw new ArgumentOutOfRangeException(paramName, mode, "Unsupported resize mode.");
     }
 
     private static ImageBuffer ResizeDispatch(ImageBuffer source, int newWidth, int newHeight, ResizeMode mode) =>

@@ -5,6 +5,17 @@ All notable changes to **PixelSimd** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-08
+
+### Added
+- **Power-law gamma correction (`GammaFilter`)** in `PixelSimd.Filters` with fluent `ImageBuffer.Gamma(...)` extension, `[0.01, 10.0]` clamping, `1.0` no-op fast path, alpha preservation, and SIMD `PixelOperations.ApplyLut` execution.
+- **In-place SIMD mirroring (`FlipFilter`, `FlipMode`)** (`Horizontal`, `Vertical`, `Both`) backed by `Vector512<uint>` / `Vector256<uint>` / `Sse2` / `Vector128<uint>` shuffles and register-only row swaps in `PixelOperations`, plus fluent `.Flip(...)`, `.FlipHorizontal()`, and `.FlipVertical()` extensions.
+- **Geometric transformations (`ImageTransformer`)**:
+  - Lossless orthogonal operations: `Flip`, `Rotate90`, `Rotate180`, `Rotate270`, `Transpose`, and `AntiTranspose` using cache-blocked `16×16` tiled `Avx2` `8×8` / `Sse2` `4×4` SIMD transposes.
+  - Arbitrary-angle clockwise `Rotate(angleDegrees, mode, expand, background)` with exact `90°`-multiple fast paths and automatic bounding-box expansion.
+  - Centered `Shear(angleXDegrees, angleYDegrees, mode, expand, background)` and general 2D `TransformAffine(matrix, outputWidth, outputHeight, mode, background)` using a shared parallel scanline resampling engine (`NearestNeighbor`, `Bilinear`, `Bicubic`).
+- **Benchmarks & documentation**: added 9 new BenchmarkDotNet methods (`Gamma`, `FlipHorizontal`, `FlipVertical`, `FlipBoth`, `Rotate90`, `Transpose`, `RotateBilinear35`, `RotateBicubic35`, `ShearBilinear`) across all 6 suites (`1,332` benchmarks total) and updated `README.md`, `docs/BENCHMARKS.md`, and `docs/MATHEMATICS.md`.
+
 ## [0.2.0] - 2026-12-03
 
 ### Added

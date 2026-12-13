@@ -83,9 +83,11 @@ PixelOperations.AccumulateHistogram(pixels, histogram);
 | `ChannelFilter` | `.FilterChannel(...)` | `SelectedChannel = ChannelSelector.R` (`R`, `G`, `B`) | Isolates a single RGB channel via bitwise mask; preserves alpha. |
 | `SwapChannelsFilter` | `.SwapChannels(...)` | `SelectedMode = SwapMode.RB` (`RB`, `RG`, `GB`) | Swaps a pair of RGB channels via SIMD byte shuffle; preserves alpha. |
 | `BrightnessContrastFilter` | `.BrightnessContrast(...)` | `Brightness = 0` (`[-255, 255]`), `Contrast = 1.0` (`[0.0, 3.0]`) | 256-entry LUT transform `(i - 128) * Contrast + 128 + Brightness`. |
+| `GammaFilter` | `.Gamma(...)` | `Gamma = 1.0` (`[0.01, 10.0]`) | 256-entry LUT power-law gamma correction `255 * (i / 255)^(1 / Gamma)`; preserves alpha. |
 | `BinaryFilter` | `.Binarize(...)` | `SelectedMethod = Manual` (fluent: `Otsu`), `ManualThreshold = 128` (`[0, 255]`), `PercentBlack = 0.5` (`[0.0, 1.0]`) | Thresholding via `Manual`, `PercentBlack` (p-tile), `MeanIterative` (ISODATA), or `Otsu`. |
 | `GaussianNoiseFilter` | `.GaussianNoise(...)` | `Sigma = 0.05` (`[0.0, 1.0]`), `Seed = 0`, `Monochrome = false` | Deterministic thread-count-independent AWGN (`xoshiro128+` / `xoroshiro128++` + Box-Muller). |
 | `FisheyeFilter` | `.Fisheye(...)` | `Strength = 1.0` | Radial power-law barrel/pincushion warp; fills outside unit disk with opaque black. |
+| `FlipFilter` | `.Flip(...)`, `.FlipHorizontal()`, `.FlipVertical()` | `Mode = FlipMode.Horizontal` (`Horizontal`, `Vertical`, `Both`) | In-place SIMD mirroring via `Vector512`/`Vector256`/`Vector128` shuffle and register row swaps; preserves alpha. |
 
 ### Convolution & Rank Filters (`PixelSimd.Filters.Convolution`, `PixelSimd.Filters`)
 
@@ -106,10 +108,16 @@ All convolution filters and `MedianFilter` preserve alpha and accept an optional
 
 > `ConvolutionFilterBase` is also public for implementing custom `KxK` convolution kernels with configurable `BorderMode`.
 
-### Resizer & Text Converter (`PixelSimd`)
+### Geometric Transforms, Resizer & Text Converter (`PixelSimd`)
 
-| Type | Fluent Extension | Modes & Parameters | Description |
+| Type / Method | Fluent Extension | Modes & Parameters | Description |
 | --- | --- | --- | --- |
+| `ImageTransformer.Flip` | — *(in-place via `.Flip(...)`)* | `FlipMode`: `Horizontal`, `Vertical`, `Both` | Out-of-place single-pass SIMD copy mirrored along the selected axis or axes. |
+| `ImageTransformer.Rotate90` / `180` / `270` | `.Rotate90()` / `.Rotate180()` / `.Rotate270()` | Lossless orthogonal angles | Cache-blocked `16x16` tiled `Avx2` 8×8 / `Sse2` 4×4 rotations (`180°` uses SIMD element reversal). |
+| `ImageTransformer.Transpose` / `AntiTranspose` | `.Transpose()` / `.AntiTranspose()` | Main & anti-diagonal reflections | Cache-blocked `16x16` tiled `Avx2` 8×8 / `Sse2` 4×4 diagonal transposes. |
+| `ImageTransformer.Rotate` | `.Rotate(...)` | `angleDegrees`, `ResizeMode` (`Area` → `Bilinear`), `expand = true`, `background = default` | Clockwise center rotation with 90°-multiple fast-paths, scanline clipping, and RGBA resampling. |
+| `ImageTransformer.Shear` | `.Shear(...)` | `angleXDegrees`, `angleYDegrees` in `(-89, 89)`, `ResizeMode`, `expand = true`, `background = default` | Centered 2D horizontal/vertical shear with optional bounding-box expansion. |
+| `ImageTransformer.TransformAffine` | `.TransformAffine(...)` | `Matrix3x2 matrix`, optional `outputWidth`/`outputHeight`, `ResizeMode`, `background = default` | General forward `dst = src * matrix` transform via matrix inversion and RGBA resampling. |
 | `ImageResizer` | `.Resize(...)` | `ResizeMode`: `NearestNeighbor`, `Bilinear`, `Bicubic` (Catmull-Rom `a = -0.5`), `Area` | Zero-LOH strip-tiled resampling across all 4 RGBA channels with edge clamping. |
 | `AsciiConverter` | `.ToAscii(...)` | `AsciiMode`: `Binary` (2), `Simple` (10), `Full` (66); `BlockSize = 2`, `Invert = false`, `FontAspectRatio = 0.47` (`[0.1, 4.0]`) | SIMD full-cell Rec. 601 block averaging with pooled `char[]` buffers. |
 
@@ -135,6 +143,7 @@ Measured on `AMD Ryzen AI 9 HX PRO 370` (12C/24T), `96 GB DDR5-5600`, Windows 11
 | `ChannelR` | 96.84 ns | 9.94 µs | 39.56 µs | 25,275 | 849.49 µs | 1,177 |
 | `SwapRB` | 101.60 ns | 9.95 µs | 41.53 µs | 24,080 | 1.33 ms | 750 |
 | `BrightnessContrast` | 199.19 ns | 10.52 µs | 47.99 µs | 20,836 | 1.43 ms | 697 |
+| `Gamma` | 206.50 ns | 10.42 µs | 40.43 µs | 24,736 | 854.01 µs | 1,171 |
 | `Grayscale` | 352.96 ns | 13.88 µs | 67.16 µs | 14,890 | 831.83 µs | 1,202 |
 | `BinaryManual` | 423.42 ns | 16.21 µs | 79.99 µs | 12,502 | 1.19 ms | 840 |
 | `Sepia` | 828.85 ns | 27.69 µs | 141.83 µs | 7,051 | 864.65 µs | 1,157 |
@@ -152,6 +161,14 @@ Measured on `AMD Ryzen AI 9 HX PRO 370` (12C/24T), `96 GB DDR5-5600`, Windows 11
 | `Median3x3` | 8.16 µs | 100.75 µs | 304.05 µs | 3,289 | 1.05 ms | 952 |
 | `Median7x7` | 128.52 µs | 3.29 ms | 16.01 ms | 62.4 | 57.86 ms | 17.3 |
 | `Fisheye` | 16.23 µs | 256.53 µs | 959.62 µs | 1,042 | 4.01 ms | 249 |
+| `FlipHorizontal` | 179.70 ns | 11.78 µs | 41.71 µs | 23,974 | 855.79 µs | 1,169 |
+| `FlipVertical` | 127.80 ns | 12.60 µs | 40.54 µs | 24,665 | 861.15 µs | 1,161 |
+| `FlipBoth` | 144.00 ns | 10.83 µs | 40.13 µs | 24,917 | 642.23 µs | 1,557 |
+| `Rotate90` | 748.80 ns | 179.62 µs | 1.34 ms | 748 | 2.70 ms | 370 |
+| `Transpose` | 1.09 µs | 173.43 µs | 1.35 ms | 742 | 2.88 ms | 347 |
+| `RotateBilinear35` | 34.74 µs | 566.17 µs | 2.53 ms | 395 | 11.53 ms | 86.7 |
+| `RotateBicubic35` | 63.73 µs | 784.51 µs | 4.06 ms | 246 | 17.29 ms | 57.8 |
+| `ShearBilinear` | 32.55 µs | 470.04 µs | 2.49 ms | 401 | 8.87 ms | 113 |
 | `ResizeTo320` | 107.21 µs | 50.05 µs | 48.86 µs | 20,467 | 43.05 µs | 23,230 |
 | `ResizeBilinearTo320` | 116.56 µs | 158.73 µs | 115.78 µs | 8,637 | 101.22 µs | 9,880 |
 | `ResizeBicubicTo320` | 159.81 µs | 488.53 µs | 465.44 µs | 2,148 | 333.50 µs | 2,998 |

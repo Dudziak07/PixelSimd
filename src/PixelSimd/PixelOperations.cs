@@ -841,4 +841,382 @@ public static class PixelOperations
             Unsafe.Add(ref ptr, i + 2) = b2 == 0 ? r : b2 == 1 ? g : b;
         }
     }
+
+    internal static void ApplyFlipHorizontal(ImageBuffer buffer)
+    {
+        int width = buffer.Width;
+        int height = buffer.Height;
+        if (width <= 1 || height <= 0)
+            return;
+
+        if (height == 1)
+        {
+            ApplyFlipBoth(buffer);
+            return;
+        }
+
+        PixelData[] pixels = buffer.Pixels;
+        int total = width * height;
+
+        if (total < ParallelPixelThreshold || Environment.ProcessorCount <= 1)
+        {
+            for (int y = 0; y < height; y++)
+                ReversePixels(pixels.AsSpan(y * width, width));
+            return;
+        }
+
+        int bandCount = Math.Min(height, Environment.ProcessorCount);
+        int rowsPerBand = height / bandCount;
+        int remainder = height % bandCount;
+
+        Parallel.For(0, bandCount, b =>
+        {
+            int yStart = b * rowsPerBand + Math.Min(b, remainder);
+            int yEnd = yStart + rowsPerBand + (b < remainder ? 1 : 0);
+            for (int y = yStart; y < yEnd; y++)
+                ReversePixels(pixels.AsSpan(y * width, width));
+        });
+    }
+
+    internal static void ApplyFlipVertical(ImageBuffer buffer)
+    {
+        int width = buffer.Width;
+        int height = buffer.Height;
+        if (width <= 0 || height <= 1)
+            return;
+
+        PixelData[] pixels = buffer.Pixels;
+        int halfHeight = height / 2;
+        int total = width * height;
+
+        if (total < ParallelPixelThreshold || Environment.ProcessorCount <= 1)
+        {
+            for (int y = 0; y < halfHeight; y++)
+                SwapDisjointSpans(pixels.AsSpan(y * width, width), pixels.AsSpan((height - 1 - y) * width, width));
+            return;
+        }
+
+        if (halfHeight == 1)
+        {
+            int partitions = Math.Min(Environment.ProcessorCount, Math.Max(1, width / (ParallelPixelThreshold / 2)));
+            if (partitions <= 1)
+            {
+                SwapDisjointSpans(pixels.AsSpan(0, width), pixels.AsSpan(width, width));
+                return;
+            }
+
+            int chunkSize = ((width + partitions - 1) / partitions + (ChunkAlignment - 1)) & ~(ChunkAlignment - 1);
+            int chunkCount = (width + chunkSize - 1) / chunkSize;
+            Parallel.For(0, chunkCount, chunkIndex =>
+            {
+                int start = chunkIndex * chunkSize;
+                int count = Math.Min(chunkSize, width - start);
+                SwapDisjointSpans(pixels.AsSpan(start, count), pixels.AsSpan(width + start, count));
+            });
+            return;
+        }
+
+        int bandCount = Math.Min(halfHeight, Environment.ProcessorCount);
+        int rowsPerBand = halfHeight / bandCount;
+        int remainder = halfHeight % bandCount;
+
+        Parallel.For(0, bandCount, b =>
+        {
+            int yStart = b * rowsPerBand + Math.Min(b, remainder);
+            int yEnd = yStart + rowsPerBand + (b < remainder ? 1 : 0);
+            for (int y = yStart; y < yEnd; y++)
+                SwapDisjointSpans(pixels.AsSpan(y * width, width), pixels.AsSpan((height - 1 - y) * width, width));
+        });
+    }
+
+    internal static void ApplyFlipBoth(ImageBuffer buffer)
+    {
+        int width = buffer.Width;
+        int height = buffer.Height;
+        int total = width * height;
+        if (total <= 1)
+            return;
+
+        PixelData[] pixels = buffer.Pixels;
+        if (total < ParallelPixelThreshold || Environment.ProcessorCount <= 1)
+        {
+            ReversePixels(pixels.AsSpan(0, total));
+            return;
+        }
+
+        int half = total / 2;
+        int partitions = Math.Min(Environment.ProcessorCount, Math.Max(1, total / (ParallelPixelThreshold / 2)));
+        if (partitions <= 1)
+        {
+            ReversePixels(pixels.AsSpan(0, total));
+            return;
+        }
+
+        int chunkSize = ((half + partitions - 1) / partitions + (ChunkAlignment - 1)) & ~(ChunkAlignment - 1);
+        int chunkCount = (half + chunkSize - 1) / chunkSize;
+
+        Parallel.For(0, chunkCount, chunkIndex =>
+        {
+            int start = chunkIndex * chunkSize;
+            int count = Math.Min(chunkSize, half - start);
+            SwapAndReverseDisjoint(
+                pixels.AsSpan(start, count),
+                pixels.AsSpan(total - start - count, count));
+        });
+    }
+
+    internal static void ReversePixels(Span<PixelData> pixels)
+    {
+        Span<uint> data = MemoryMarshal.Cast<PixelData, uint>(pixels);
+        int len = data.Length;
+        if (len <= 1)
+            return;
+
+        ref uint ptr = ref MemoryMarshal.GetReference(data);
+        int left = 0;
+        int right = len;
+
+        if ((Avx512F.IsSupported || (Vector512.IsHardwareAccelerated && !Sse2.IsSupported)) && right - left >= 32)
+        {
+            Vector512<uint> rev512 = Vector512.Create(15u, 14u, 13u, 12u, 11u, 10u, 9u, 8u, 7u, 6u, 5u, 4u, 3u, 2u, 1u, 0u);
+            while (right - left >= 32)
+            {
+                right -= 16;
+                Vector512<uint> vL = Vector512.LoadUnsafe(ref ptr, (nuint)left);
+                Vector512<uint> vR = Vector512.LoadUnsafe(ref ptr, (nuint)right);
+                Vector512.Shuffle(vR, rev512).StoreUnsafe(ref ptr, (nuint)left);
+                Vector512.Shuffle(vL, rev512).StoreUnsafe(ref ptr, (nuint)right);
+                left += 16;
+            }
+        }
+
+        if ((Avx2.IsSupported || (Vector256.IsHardwareAccelerated && !Sse2.IsSupported)) && right - left >= 16)
+        {
+            Vector256<uint> rev256 = Vector256.Create(7u, 6u, 5u, 4u, 3u, 2u, 1u, 0u);
+            while (right - left >= 16)
+            {
+                right -= 8;
+                Vector256<uint> vL = Vector256.LoadUnsafe(ref ptr, (nuint)left);
+                Vector256<uint> vR = Vector256.LoadUnsafe(ref ptr, (nuint)right);
+                Vector256.Shuffle(vR, rev256).StoreUnsafe(ref ptr, (nuint)left);
+                Vector256.Shuffle(vL, rev256).StoreUnsafe(ref ptr, (nuint)right);
+                left += 8;
+            }
+        }
+
+        if (Sse2.IsSupported && right - left >= 8)
+        {
+            while (right - left >= 8)
+            {
+                right -= 4;
+                Vector128<uint> vL = Vector128.LoadUnsafe(ref ptr, (nuint)left);
+                Vector128<uint> vR = Vector128.LoadUnsafe(ref ptr, (nuint)right);
+                Sse2.Shuffle(vR, 0x1B).StoreUnsafe(ref ptr, (nuint)left);
+                Sse2.Shuffle(vL, 0x1B).StoreUnsafe(ref ptr, (nuint)right);
+                left += 4;
+            }
+        }
+        else if (Vector128.IsHardwareAccelerated && right - left >= 8)
+        {
+            Vector128<uint> rev128 = Vector128.Create(3u, 2u, 1u, 0u);
+            while (right - left >= 8)
+            {
+                right -= 4;
+                Vector128<uint> vL = Vector128.LoadUnsafe(ref ptr, (nuint)left);
+                Vector128<uint> vR = Vector128.LoadUnsafe(ref ptr, (nuint)right);
+                Vector128.Shuffle(vR, rev128).StoreUnsafe(ref ptr, (nuint)left);
+                Vector128.Shuffle(vL, rev128).StoreUnsafe(ref ptr, (nuint)right);
+                left += 4;
+            }
+        }
+
+        right--;
+        while (left < right)
+        {
+            ref uint a = ref Unsafe.Add(ref ptr, left);
+            ref uint b = ref Unsafe.Add(ref ptr, right);
+            (a, b) = (b, a);
+            left++;
+            right--;
+        }
+    }
+
+    internal static void SwapAndReverseDisjoint(Span<PixelData> left, Span<PixelData> right)
+    {
+        Span<uint> lData = MemoryMarshal.Cast<PixelData, uint>(left);
+        Span<uint> rData = MemoryMarshal.Cast<PixelData, uint>(right);
+        int len = lData.Length;
+        ref uint lPtr = ref MemoryMarshal.GetReference(lData);
+        ref uint rPtr = ref MemoryMarshal.GetReference(rData);
+        int i = 0;
+
+        if ((Avx512F.IsSupported || (Vector512.IsHardwareAccelerated && !Sse2.IsSupported)) && len >= 16)
+        {
+            Vector512<uint> rev512 = Vector512.Create(15u, 14u, 13u, 12u, 11u, 10u, 9u, 8u, 7u, 6u, 5u, 4u, 3u, 2u, 1u, 0u);
+            int end = len - 16;
+            for (; i <= end; i += 16)
+            {
+                int rOff = len - i - 16;
+                Vector512<uint> vL = Vector512.LoadUnsafe(ref lPtr, (nuint)i);
+                Vector512<uint> vR = Vector512.LoadUnsafe(ref rPtr, (nuint)rOff);
+                Vector512.Shuffle(vR, rev512).StoreUnsafe(ref lPtr, (nuint)i);
+                Vector512.Shuffle(vL, rev512).StoreUnsafe(ref rPtr, (nuint)rOff);
+            }
+        }
+
+        if ((Avx2.IsSupported || (Vector256.IsHardwareAccelerated && !Sse2.IsSupported)) && len - i >= 8)
+        {
+            Vector256<uint> rev256 = Vector256.Create(7u, 6u, 5u, 4u, 3u, 2u, 1u, 0u);
+            int end = len - 8;
+            for (; i <= end; i += 8)
+            {
+                int rOff = len - i - 8;
+                Vector256<uint> vL = Vector256.LoadUnsafe(ref lPtr, (nuint)i);
+                Vector256<uint> vR = Vector256.LoadUnsafe(ref rPtr, (nuint)rOff);
+                Vector256.Shuffle(vR, rev256).StoreUnsafe(ref lPtr, (nuint)i);
+                Vector256.Shuffle(vL, rev256).StoreUnsafe(ref rPtr, (nuint)rOff);
+            }
+        }
+
+        if (Sse2.IsSupported && len - i >= 4)
+        {
+            int end = len - 4;
+            for (; i <= end; i += 4)
+            {
+                int rOff = len - i - 4;
+                Vector128<uint> vL = Vector128.LoadUnsafe(ref lPtr, (nuint)i);
+                Vector128<uint> vR = Vector128.LoadUnsafe(ref rPtr, (nuint)rOff);
+                Sse2.Shuffle(vR, 0x1B).StoreUnsafe(ref lPtr, (nuint)i);
+                Sse2.Shuffle(vL, 0x1B).StoreUnsafe(ref rPtr, (nuint)rOff);
+            }
+        }
+        else if (Vector128.IsHardwareAccelerated && len - i >= 4)
+        {
+            Vector128<uint> rev128 = Vector128.Create(3u, 2u, 1u, 0u);
+            int end = len - 4;
+            for (; i <= end; i += 4)
+            {
+                int rOff = len - i - 4;
+                Vector128<uint> vL = Vector128.LoadUnsafe(ref lPtr, (nuint)i);
+                Vector128<uint> vR = Vector128.LoadUnsafe(ref rPtr, (nuint)rOff);
+                Vector128.Shuffle(vR, rev128).StoreUnsafe(ref lPtr, (nuint)i);
+                Vector128.Shuffle(vL, rev128).StoreUnsafe(ref rPtr, (nuint)rOff);
+            }
+        }
+
+        for (; i < len; i++)
+        {
+            ref uint a = ref Unsafe.Add(ref lPtr, i);
+            ref uint b = ref Unsafe.Add(ref rPtr, len - 1 - i);
+            (a, b) = (b, a);
+        }
+    }
+
+    internal static void CopyReversed(ReadOnlySpan<PixelData> src, Span<PixelData> dst)
+    {
+        ReadOnlySpan<uint> sData = MemoryMarshal.Cast<PixelData, uint>(src);
+        Span<uint> dData = MemoryMarshal.Cast<PixelData, uint>(dst);
+        int len = sData.Length;
+        ref uint sPtr = ref MemoryMarshal.GetReference(sData);
+        ref uint dPtr = ref MemoryMarshal.GetReference(dData);
+        int i = 0;
+
+        if ((Avx512F.IsSupported || (Vector512.IsHardwareAccelerated && !Sse2.IsSupported)) && len >= 16)
+        {
+            Vector512<uint> rev512 = Vector512.Create(15u, 14u, 13u, 12u, 11u, 10u, 9u, 8u, 7u, 6u, 5u, 4u, 3u, 2u, 1u, 0u);
+            int end = len - 16;
+            for (; i <= end; i += 16)
+            {
+                Vector512<uint> v = Vector512.LoadUnsafe(ref sPtr, (nuint)i);
+                Vector512.Shuffle(v, rev512).StoreUnsafe(ref dPtr, (nuint)(len - i - 16));
+            }
+        }
+
+        if ((Avx2.IsSupported || (Vector256.IsHardwareAccelerated && !Sse2.IsSupported)) && len - i >= 8)
+        {
+            Vector256<uint> rev256 = Vector256.Create(7u, 6u, 5u, 4u, 3u, 2u, 1u, 0u);
+            int end = len - 8;
+            for (; i <= end; i += 8)
+            {
+                Vector256<uint> v = Vector256.LoadUnsafe(ref sPtr, (nuint)i);
+                Vector256.Shuffle(v, rev256).StoreUnsafe(ref dPtr, (nuint)(len - i - 8));
+            }
+        }
+
+        if (Sse2.IsSupported && len - i >= 4)
+        {
+            int end = len - 4;
+            for (; i <= end; i += 4)
+            {
+                Vector128<uint> v = Vector128.LoadUnsafe(ref sPtr, (nuint)i);
+                Sse2.Shuffle(v, 0x1B).StoreUnsafe(ref dPtr, (nuint)(len - i - 4));
+            }
+        }
+        else if (Vector128.IsHardwareAccelerated && len - i >= 4)
+        {
+            Vector128<uint> rev128 = Vector128.Create(3u, 2u, 1u, 0u);
+            int end = len - 4;
+            for (; i <= end; i += 4)
+            {
+                Vector128<uint> v = Vector128.LoadUnsafe(ref sPtr, (nuint)i);
+                Vector128.Shuffle(v, rev128).StoreUnsafe(ref dPtr, (nuint)(len - i - 4));
+            }
+        }
+
+        for (; i < len; i++)
+            Unsafe.Add(ref dPtr, len - 1 - i) = Unsafe.Add(ref sPtr, i);
+    }
+
+    internal static void SwapDisjointSpans(Span<PixelData> a, Span<PixelData> b)
+    {
+        Span<uint> aData = MemoryMarshal.Cast<PixelData, uint>(a);
+        Span<uint> bData = MemoryMarshal.Cast<PixelData, uint>(b);
+        int len = aData.Length;
+        ref uint aPtr = ref MemoryMarshal.GetReference(aData);
+        ref uint bPtr = ref MemoryMarshal.GetReference(bData);
+        int i = 0;
+
+        if (Vector512.IsHardwareAccelerated && len >= Vector512<uint>.Count)
+        {
+            int end = len - Vector512<uint>.Count;
+            for (; i <= end; i += Vector512<uint>.Count)
+            {
+                Vector512<uint> va = Vector512.LoadUnsafe(ref aPtr, (nuint)i);
+                Vector512<uint> vb = Vector512.LoadUnsafe(ref bPtr, (nuint)i);
+                vb.StoreUnsafe(ref aPtr, (nuint)i);
+                va.StoreUnsafe(ref bPtr, (nuint)i);
+            }
+        }
+
+        if (Vector256.IsHardwareAccelerated && len - i >= Vector256<uint>.Count)
+        {
+            int end = len - Vector256<uint>.Count;
+            for (; i <= end; i += Vector256<uint>.Count)
+            {
+                Vector256<uint> va = Vector256.LoadUnsafe(ref aPtr, (nuint)i);
+                Vector256<uint> vb = Vector256.LoadUnsafe(ref bPtr, (nuint)i);
+                vb.StoreUnsafe(ref aPtr, (nuint)i);
+                va.StoreUnsafe(ref bPtr, (nuint)i);
+            }
+        }
+
+        if (Vector128.IsHardwareAccelerated && len - i >= Vector128<uint>.Count)
+        {
+            int end = len - Vector128<uint>.Count;
+            for (; i <= end; i += Vector128<uint>.Count)
+            {
+                Vector128<uint> va = Vector128.LoadUnsafe(ref aPtr, (nuint)i);
+                Vector128<uint> vb = Vector128.LoadUnsafe(ref bPtr, (nuint)i);
+                vb.StoreUnsafe(ref aPtr, (nuint)i);
+                va.StoreUnsafe(ref bPtr, (nuint)i);
+            }
+        }
+
+        for (; i < len; i++)
+        {
+            ref uint pa = ref Unsafe.Add(ref aPtr, i);
+            ref uint pb = ref Unsafe.Add(ref bPtr, i);
+            (pa, pb) = (pb, pa);
+        }
+    }
 }

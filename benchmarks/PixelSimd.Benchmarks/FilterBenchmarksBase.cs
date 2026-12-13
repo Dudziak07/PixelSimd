@@ -16,6 +16,7 @@ public abstract class FilterBenchmarksBase
     private readonly ChannelFilter _channelR = new() { SelectedChannel = ChannelSelector.R };
     private readonly SwapChannelsFilter _swapRb = new() { SelectedMode = SwapMode.RB };
     private readonly BrightnessContrastFilter _brightnessContrast = new() { Brightness = 25, Contrast = 1.35 };
+    private readonly GammaFilter _gamma = new(2.2);
     private readonly BinaryFilter _binaryManual = new() { SelectedMethod = BinarizationMethod.Manual, ManualThreshold = 128 };
     private readonly BinaryFilter _binaryOtsu = new() { SelectedMethod = BinarizationMethod.Otsu };
     private readonly BoxBlurFilter _boxBlur = new();
@@ -31,6 +32,9 @@ public abstract class FilterBenchmarksBase
     private readonly MedianFilter _median3 = new(3);
     private readonly MedianFilter _median7 = new(7);
     private readonly FisheyeFilter _fisheye = new(1.0);
+    private readonly FlipFilter _flipHorizontal = new(FlipMode.Horizontal);
+    private readonly FlipFilter _flipVertical = new(FlipMode.Vertical);
+    private readonly FlipFilter _flipBoth = new(FlipMode.Both);
     private readonly AsciiConverter _asciiSimple = new() { AsciiMode = AsciiMode.Simple, BlockSize = 4 };
     private readonly AsciiConverter _asciiFull = new() { AsciiMode = AsciiMode.Full, BlockSize = 4 };
 
@@ -73,6 +77,9 @@ public abstract class FilterBenchmarksBase
 
     [Benchmark]
     public void BrightnessContrast() => _brightnessContrast.Apply(_buffer);
+
+    [Benchmark]
+    public void Gamma() => _gamma.Apply(_buffer);
 
     [Benchmark]
     public void BinaryManual() => _binaryManual.Apply(_buffer);
@@ -118,6 +125,30 @@ public abstract class FilterBenchmarksBase
 
     [Benchmark]
     public void Fisheye() => _fisheye.Apply(_buffer);
+
+    [Benchmark]
+    public void FlipHorizontal() => _flipHorizontal.Apply(_buffer);
+
+    [Benchmark]
+    public void FlipVertical() => _flipVertical.Apply(_buffer);
+
+    [Benchmark]
+    public void FlipBoth() => _flipBoth.Apply(_buffer);
+
+    [Benchmark]
+    public ImageBuffer Rotate90() => ImageTransformer.Rotate90(_buffer);
+
+    [Benchmark]
+    public ImageBuffer Transpose() => ImageTransformer.Transpose(_buffer);
+
+    [Benchmark]
+    public ImageBuffer RotateBilinear35() => ImageTransformer.Rotate(_buffer, 35.0, ResizeMode.Bilinear);
+
+    [Benchmark]
+    public ImageBuffer RotateBicubic35() => ImageTransformer.Rotate(_buffer, 35.0, ResizeMode.Bicubic);
+
+    [Benchmark]
+    public ImageBuffer ShearBilinear() => ImageTransformer.Shear(_buffer, 15.0, 0.0, ResizeMode.Bilinear);
 
     [Benchmark]
     public ImageBuffer ResizeTo320() => ImageResizer.Resize(_buffer, 320);
