@@ -45,6 +45,8 @@ public class BorderModeTests
         Assert.Equal(BorderMode.Clamp, new SharpenFilter().BorderMode);
         Assert.Equal(BorderMode.Clamp, new UnsharpMaskFilter().BorderMode);
         Assert.Equal(BorderMode.Clamp, new MedianFilter().BorderMode);
+        Assert.Equal(BorderMode.Clamp, new BilateralFilter().BorderMode);
+        Assert.Equal(BorderMode.Clamp, BilateralFilter.FromSigmas(1.5, 35.0).BorderMode);
         Assert.Equal(BorderMode.Clamp, new Custom5x5BoxFilter().BorderMode);
 
         Assert.Equal(BorderMode.Reflect, new EdgeDetectionFilter().BorderMode);
@@ -67,6 +69,8 @@ public class BorderModeTests
         Assert.Throws<ArgumentOutOfRangeException>(() => new UnsharpMaskFilter(1.4, 1.0, 0, invalid));
         Assert.Throws<ArgumentOutOfRangeException>(() => new MedianFilter(invalid));
         Assert.Throws<ArgumentOutOfRangeException>(() => new MedianFilter(5, invalid));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new BilateralFilter(5, 1.5, 35.0, invalid));
+        Assert.Throws<ArgumentOutOfRangeException>(() => BilateralFilter.FromSigmas(1.5, 35.0, invalid));
         Assert.Throws<ArgumentOutOfRangeException>(() => new Custom5x5BoxFilter(invalid));
 
         Assert.Throws<ArgumentOutOfRangeException>(() => buffer.BoxBlur(invalid));
@@ -76,6 +80,7 @@ public class BorderModeTests
         Assert.Throws<ArgumentOutOfRangeException>(() => buffer.SobelEdge(invalid));
         Assert.Throws<ArgumentOutOfRangeException>(() => buffer.UnsharpMask(borderMode: invalid));
         Assert.Throws<ArgumentOutOfRangeException>(() => buffer.Median(borderMode: invalid));
+        Assert.Throws<ArgumentOutOfRangeException>(() => buffer.Bilateral(borderMode: invalid));
     }
 
     [Theory]

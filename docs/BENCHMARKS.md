@@ -1,6 +1,6 @@
 # PixelSimd Benchmark Suite Report
 
-All 6 BenchmarkDotNet suites (**1,332 benchmarks total** across 36 methods) were executed sequentially in `Release` mode on `.NET 10` (the 27 baseline methods and the 9 `Gamma`/geometric-transform methods were measured on the same machine, OS, and runtime with identical BenchmarkDotNet settings):
+All 6 BenchmarkDotNet suites (**1,406 benchmarks total** across 38 methods) were executed sequentially in `Release` mode on `.NET 10` (the 27 baseline methods, the 9 `Gamma`/geometric-transform methods, and the 2 `Bilateral` methods were measured on the same machine, OS, and runtime with identical BenchmarkDotNet settings):
 
 - **CPU**: AMD Ryzen AI 9 HX PRO 370 (12 physical cores / 24 logical threads)
 - **Memory**: 96 GB DDR5-5600
@@ -41,6 +41,8 @@ dotnet run -c Release -f net10.0 --project benchmarks/PixelSimd.Benchmarks -- --
 | `UnsharpMask` | 10.97 µs | 359.67 µs | 1.84 ms | 542 | 6.86 ms | 146 |
 | `Median3x3` | 8.16 µs | 100.75 µs | 304.05 µs | 3,289 | 1.05 ms | 952 |
 | `Median7x7` | 128.52 µs | 3.29 ms | 16.01 ms | 62.4 | 57.86 ms | 17.3 |
+| `Bilateral5x5` | 35.01 µs | 504.83 µs | 2.61 ms | 383 | 9.95 ms | 100 |
+| `Bilateral7x7` | 64.60 µs | 858.47 µs | 4.81 ms | 208 | 18.62 ms | 53.7 |
 | `Fisheye` | 16.23 µs | 256.53 µs | 959.62 µs | 1,042 | 4.01 ms | 249 |
 | `FlipHorizontal` | 179.70 ns | 11.78 µs | 41.71 µs | 23,974 | 855.79 µs | 1,169 |
 | `FlipVertical` | 127.80 ns | 12.60 µs | 40.54 µs | 24,665 | 861.15 µs | 1,161 |
@@ -84,6 +86,8 @@ dotnet run -c Release -f net10.0 --project benchmarks/PixelSimd.Benchmarks -- --
 | `UnsharpMask` | 362.73 µs | 447.27 µs | 1.98 ms | 9.23 ms | 17.42 ms |
 | `Median3x3` | 106.54 µs | 117.31 µs | 355.98 µs | 1.54 ms | 3.12 ms |
 | `Median7x7` | 3.30 ms | 3.82 ms | 18.14 ms | 82.14 ms | 175.38 ms |
+| `Bilateral5x5` | 514.50 µs | 578.30 µs | 2.68 ms | 13.18 ms | 26.38 ms |
+| `Bilateral7x7` | 845.80 µs | 980.30 µs | 4.91 ms | 24.43 ms | 49.62 ms |
 | `Fisheye` | 263.00 µs | 266.32 µs | 1.13 ms | 7.10 ms | 12.95 ms |
 | `FlipHorizontal` | 14.01 µs | 15.23 µs | 83.74 µs | 991.87 µs | 2.61 ms |
 | `FlipVertical` | 13.69 µs | 15.04 µs | 83.96 µs | 954.69 µs | 2.60 ms |
@@ -127,6 +131,8 @@ dotnet run -c Release -f net10.0 --project benchmarks/PixelSimd.Benchmarks -- --
 | `UnsharpMask` | 859.90 µs | 1.81 ms | 2.06 ms | 1.95 ms | 3.16 ms | 3.56 ms | 3.95 ms | 6.81 ms |
 | `Median3x3` | 171.77 µs | 305.92 µs | 352.33 µs | 317.74 µs | 507.00 µs | 562.68 µs | 607.52 µs | 1.05 ms |
 | `Median7x7` | 8.08 ms | 15.69 ms | 17.60 ms | 16.80 ms | 26.52 ms | 29.48 ms | 33.21 ms | 57.29 ms |
+| `Bilateral5x5` | 1.30 ms | 2.83 ms | 3.08 ms | 2.91 ms | 4.75 ms | 5.29 ms | 5.93 ms | 10.43 ms |
+| `Bilateral7x7` | 2.72 ms | 5.07 ms | 5.91 ms | 5.36 ms | 9.90 ms | 9.87 ms | 10.96 ms | 19.30 ms |
 | `Fisheye` | 442.45 µs | 926.02 µs | 1.26 ms | 957.29 µs | 1.69 ms | 2.03 ms | 2.20 ms | 4.03 ms |
 | `FlipHorizontal` | 34.70 µs | 71.72 µs | 78.18 µs | 78.95 µs | 142.55 µs | 142.23 µs | 178.80 µs | 456.35 µs |
 | `FlipVertical` | 32.54 µs | 66.30 µs | 74.07 µs | 73.90 µs | 118.19 µs | 141.64 µs | 176.55 µs | 487.47 µs |
@@ -170,6 +176,8 @@ dotnet run -c Release -f net10.0 --project benchmarks/PixelSimd.Benchmarks -- --
 | `UnsharpMask` | 820.21 µs | 1.66 ms | 2.05 ms | 2.87 ms | 6.57 ms | 9.25 ms |
 | `Median3x3` | 219.39 µs | 350.73 µs | 441.98 µs | 398.49 µs | 1.17 ms | 1.58 ms |
 | `Median7x7` | 7.80 ms | 16.24 ms | 19.71 ms | 27.86 ms | 58.55 ms | 83.84 ms |
+| `Bilateral5x5` | 1.20 ms | 2.53 ms | 3.42 ms | 4.42 ms | 9.99 ms | 14.33 ms |
+| `Bilateral7x7` | 2.14 ms | 4.68 ms | 5.89 ms | 8.21 ms | 18.33 ms | 26.51 ms |
 | `Fisheye` | 432.61 µs | 934.14 µs | 1.04 ms | 1.49 ms | 4.04 ms | 7.31 ms |
 | `FlipHorizontal` | 33.84 µs | 73.82 µs | 90.68 µs | 122.61 µs | 488.29 µs | 978.77 µs |
 | `FlipVertical` | 33.20 µs | 70.56 µs | 87.63 µs | 124.05 µs | 475.18 µs | 986.49 µs |
@@ -213,6 +221,8 @@ dotnet run -c Release -f net10.0 --project benchmarks/PixelSimd.Benchmarks -- --
 | `UnsharpMask` | 575.20 ns | 3.84 µs | 14.01 µs | 63.36 µs | 275.16 µs | 288.45 µs | 908.37 µs | 3.54 ms | 12.59 ms |
 | `Median3x3` | 4.10 µs | 9.62 µs | 13.01 µs | 27.37 µs | 72.39 µs | 102.74 µs | 208.40 µs | 603.92 µs | 2.21 ms |
 | `Median7x7` | 9.37 µs | 42.74 µs | 268.83 µs | 1.37 ms | 5.31 ms | 2.62 ms | 8.65 ms | 29.84 ms | 115.44 ms |
+| `Bilateral5x5` | 2.43 µs | 8.88 µs | 34.96 µs | 136.42 µs | 153.53 µs | 447.37 µs | 1.43 ms | 5.76 ms | 20.99 ms |
+| `Bilateral7x7` | 4.31 µs | 16.41 µs | 64.43 µs | 255.81 µs | 259.39 µs | 724.42 µs | 2.84 ms | 10.78 ms | 38.25 ms |
 | `Fisheye` | 4.82 µs | 12.74 µs | 16.46 µs | 19.42 µs | 56.82 µs | 246.57 µs | 719.45 µs | 2.97 ms | 12.32 ms |
 | `FlipHorizontal` | 33.62 ns | 50.69 ns | 194.04 ns | 824.80 ns | 8.04 µs | 13.50 µs | 36.07 µs | 178.88 µs | 1.64 ms |
 | `FlipVertical` | 19.95 ns | 46.32 ns | 138.81 ns | 639.40 ns | 8.39 µs | 14.06 µs | 35.37 µs | 166.98 µs | 1.68 ms |
@@ -258,6 +268,8 @@ dotnet run -c Release -f net10.0 --project benchmarks/PixelSimd.Benchmarks -- --
 | `UnsharpMask` | 24.41 ms | 46.39 ms | 27.20 ms | 75.11 ms | 152.99 ms |
 | `Median3x3` | 4.63 ms | 8.78 ms | 6.70 ms | 19.50 ms | 51.98 ms |
 | `Median7x7` | 250.78 ms | 546.44 ms | 326.46 ms | 973.91 ms | 2.24 s |
+| `Bilateral5x5` | 45.24 ms | 77.76 ms | 51.72 ms | 151.67 ms | 306.49 ms |
+| `Bilateral7x7` | 74.00 ms | 140.78 ms | 97.18 ms | 285.16 ms | 582.73 ms |
 | `Fisheye` | 17.48 ms | 50.55 ms | 20.54 ms | 55.35 ms | 236.01 ms |
 | `FlipHorizontal` | 3.89 ms | 8.19 ms | 5.32 ms | 20.69 ms | 34.34 ms |
 | `FlipVertical` | 3.86 ms | 8.21 ms | 5.36 ms | 16.45 ms | 45.78 ms |
