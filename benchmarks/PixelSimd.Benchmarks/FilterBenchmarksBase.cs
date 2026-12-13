@@ -31,6 +31,8 @@ public abstract class FilterBenchmarksBase
     private readonly UnsharpMaskFilter _unsharpMask = new(1.4, 1.5, threshold: 0);
     private readonly MedianFilter _median3 = new(3);
     private readonly MedianFilter _median7 = new(7);
+    private readonly BilateralFilter _bilateral5 = new(5, 1.5, 35.0);
+    private readonly BilateralFilter _bilateral7 = new(7, 2.0, 35.0);
     private readonly FisheyeFilter _fisheye = new(1.0);
     private readonly FlipFilter _flipHorizontal = new(FlipMode.Horizontal);
     private readonly FlipFilter _flipVertical = new(FlipMode.Vertical);
@@ -122,6 +124,12 @@ public abstract class FilterBenchmarksBase
 
     [Benchmark]
     public void Median7x7() => _median7.Apply(_buffer);
+
+    [Benchmark]
+    public void Bilateral5x5() => _bilateral5.Apply(_buffer);
+
+    [Benchmark]
+    public void Bilateral7x7() => _bilateral7.Apply(_buffer);
 
     [Benchmark]
     public void Fisheye() => _fisheye.Apply(_buffer);

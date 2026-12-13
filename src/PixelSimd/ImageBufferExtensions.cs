@@ -327,6 +327,27 @@ public static class ImageBufferExtensions
     }
 
     /// <summary>
+    /// Applies a SIMD-accelerated edge-preserving bilateral filter to <paramref name="buffer"/> in place while preserving alpha.
+    /// </summary>
+    /// <param name="buffer">The image buffer to process.</param>
+    /// <param name="kernelSize">Odd kernel dimension in [3, 31]. Defaults to 5.</param>
+    /// <param name="sigmaSpace">Finite positive spatial standard deviation in pixels. Defaults to 1.5.</param>
+    /// <param name="sigmaRange">Finite positive range standard deviation in [0, 255] intensity units. Defaults to 35.0.</param>
+    /// <param name="borderMode">How out-of-bounds border pixels are handled. Defaults to <see cref="BorderMode.Clamp"/>.</param>
+    /// <returns>The same <see cref="ImageBuffer"/> instance for method chaining.</returns>
+    public static ImageBuffer Bilateral(
+        this ImageBuffer buffer,
+        int kernelSize = 5,
+        double sigmaSpace = 1.5,
+        double sigmaRange = 35.0,
+        BorderMode borderMode = BorderMode.Clamp)
+    {
+        ArgumentNullException.ThrowIfNull(buffer);
+        new BilateralFilter(kernelSize, sigmaSpace, sigmaRange, borderMode).Apply(buffer);
+        return buffer;
+    }
+
+    /// <summary>
     /// Mirrors <paramref name="buffer"/> in place according to <paramref name="mode"/> and returns the same buffer for fluent chaining.
     /// </summary>
     /// <param name="buffer">The image buffer to process.</param>

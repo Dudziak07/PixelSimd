@@ -16,15 +16,15 @@ $$
 In memory (`[StructLayout(LayoutKind.Sequential, Size = 4)]`), channels are laid out in byte order `[R, G, B, A]`. On little-endian architectures, a pixel is packed into a 32-bit `uint` as `(A << 24) | (B << 16) | (G << 8) | R`.
 
 ### 1.2 Alpha Channel Policy
-- **Color, point, LUT, noise, convolution, and rank filters** preserve the source alpha channel $A$ unchanged.
+- **Color, point, LUT, noise, convolution, rank, and bilateral filters** preserve the source alpha channel $A$ unchanged.
 - **`FlipFilter` and lossless `ImageTransformer` operations (`Flip`, `Rotate90`, `Rotate180`, `Rotate270`, `Transpose`, `AntiTranspose`)** permute pixels losslessly, preserving $(R, G, B, A)$ identically.
 - **`ImageResizer` and resampled `ImageTransformer` operations (`Rotate`, `Shear`, `TransformAffine`)** interpolate all four channels $(R, G, B, A)$ identically (`ImageTransformer` fills out-of-bounds pixels with `background`, defaulting to `(0, 0, 0, 0)`).
 - **`FisheyeFilter`** copies $(R, G, B, A)$ from the nearest source pixel inside the unit disk and fills pixels outside the unit disk with opaque black $(0, 0, 0, 255)$.
 - **`AsciiConverter`** ignores the alpha channel and computes luminance from $(R, G, B)$ only.
 
 ### 1.3 Boundary Handling Policy
-- **Convolution filters & `MedianFilter` (`BorderMode`)**: Out-of-bounds coordinates along each axis of length $N \ge 1$ are resolved according to `BorderMode`:
-  - **`BorderMode.Clamp`** (default for `BoxBlurFilter`, `GaussianBlurFilter`, `SharpenFilter`, `UnsharpMaskFilter`, `MedianFilter`, and `ConvolutionFilterBase`):
+- **Convolution filters, `MedianFilter`, & `BilateralFilter` (`BorderMode`)**: Out-of-bounds coordinates along each axis of length $N \ge 1$ are resolved according to `BorderMode`:
+  - **`BorderMode.Clamp`** (default for `BoxBlurFilter`, `GaussianBlurFilter`, `SharpenFilter`, `UnsharpMaskFilter`, `MedianFilter`, `BilateralFilter`, and `ConvolutionFilterBase`):
     $$
     \phi_{\text{clamp}}(c, N) = \operatorname{clamp}(c,\, 0,\, N - 1)
     $$
@@ -277,7 +277,9 @@ $$
 
 ---
 
-## 7. Non-Linear Rank Filter (`MedianFilter`)
+## 7. Non-Linear Spatial Filters
+
+### 7.1 Median Filter (`MedianFilter`)
 
 For odd `KernelSize` $K \in [3, 31]$, each channel $R, G, B$ is filtered independently over the $K \times K$ neighborhood using `BorderMode` (`Clamp` by default; alpha preserved):
 
@@ -287,6 +289,24 @@ $$
 
 - **$K = 3$**: Exact **19-comparator sorting network** (`Median9`) vectorized across `Vector512<byte>` (64 bytes) and `Vector256<byte>` (32 bytes).
 - **$K \in [5, 31]$**: **$O(1)$ Constant-Time Median Filter (CTMF)** (Perreault & Hébert, 2007) maintaining column histograms with 16 coarse (4-bit MSB) + 256 fine bins, selecting the smallest intensity whose cumulative count exceeds $\lfloor K^2 / 2 \rfloor$.
+
+### 7.2 Edge-Preserving Bilateral Filter (`BilateralFilter`)
+
+For odd `KernelSize` $K \in [3, 31]$ ($r = (K - 1) / 2$), finite positive spatial standard deviation $\sigma_s > 0$, and finite positive range standard deviation $\sigma_r > 0$ (Tomasi & Manduchi, 1998):
+
+$$
+I'_c(x, y) = \operatorname{clamp}\!\left(\left\lfloor \frac{\sum_{dy=-r}^{r}\sum_{dx=-r}^{r} w_s(dx, dy)\,w_r(I(x+dx, y+dy), I(x, y))\,I_c(x+dx, y+dy)}{\sum_{dy=-r}^{r}\sum_{dx=-r}^{r} w_s(dx, dy)\,w_r(I(x+dx, y+dy), I(x, y))} + 0.5 \right\rfloor,\; 0,\; 255\right)
+$$
+
+for $c \in \{R, G, B\}$, with alpha $A$ preserved untouched and out-of-bounds coordinates handled via `BorderMode` (`Clamp` by default):
+
+- **Spatial weight**: Precomputed $K \times K$ table $w_s(dx, dy) = \exp\!\left(-\frac{dx^2 + dy^2}{2\sigma_s^2}\right)$.
+- **Joint RGB range weight**: Uses mean per-channel L1 intensity distance $\Delta = \frac{|R_q - R_p| + |G_q - G_p| + |B_q - B_p|}{3} \in [0, 255]$ via a precomputed 766-entry lookup table over $s = |R_q - R_p| + |G_q - G_p| + |B_q - B_p| \in [0, 765]$ in the scalar fallback, and in-register base-2 exponential reduction ($w_s \cdot w_r = 2^{t}$ with a degree-5 Horner polynomial on $f \in [-0.5, 0.5]$, zero LUT gathers, zero `unsafe` code) in `Avx512F` and `Avx2` SIMD paths:
+  $$
+  w_r(s) = \exp\!\left(-\frac{(s / 3)^2}{2\sigma_r^2}\right) = \exp\!\left(-\frac{s^2}{18\sigma_r^2}\right)
+  $$
+  This avoids chromatic fringing on color edges while matching $[0, 255]$ per-channel intensity units identically on grayscale images.
+- **`BilateralFilter.FromSigmas`**: Selects $K = \operatorname{clamp}\!\left(2\lceil 2\sigma_s \rceil + 1,\; 3,\; 31\right)$ (odd).
 
 ---
 
@@ -443,3 +463,4 @@ Ramps (`AsciiCharacterRamps`):
 8. **Catmull, E., & Rom, R.** (1974). *A Class of Local Interpolating Splines*. Computer Aided Geometric Design, 317–326.
 9. **Keys, R. G.** (1981). *Cubic Convolution Interpolation for Digital Image Processing*. IEEE Transactions on Acoustics, Speech, and Signal Processing, 29(6), 1153–1160.
 10. **ITU-R Recommendation BT.601-7** (2011). *Studio encoding parameters of digital television for standard 4:3 and wide-screen 16:9 aspect ratios*.
+11. **Tomasi, C., & Manduchi, R.** (1998). *Bilateral Filtering for Gray and Color Images*. Proceedings of the Sixth International Conference on Computer Vision (ICCV), 839–846.

@@ -91,8 +91,8 @@ PixelOperations.AccumulateHistogram(pixels, histogram);
 
 ### Convolution & Rank Filters (`PixelSimd.Filters.Convolution`, `PixelSimd.Filters`)
 
-All convolution filters and `MedianFilter` preserve alpha and accept an optional `BorderMode` (`Clamp`, `Reflect`, or `Preserve`):
-- **`BorderMode.Clamp`** (default for `BoxBlurFilter`, `GaussianBlurFilter`, `SharpenFilter`, `UnsharpMaskFilter`, `MedianFilter`, and `ConvolutionFilterBase`) — clamps out-of-bounds coordinates to the nearest edge pixel (`a | a b c d | d`).
+All convolution filters, `MedianFilter`, and `BilateralFilter` preserve alpha and accept an optional `BorderMode` (`Clamp`, `Reflect`, or `Preserve`):
+- **`BorderMode.Clamp`** (default for `BoxBlurFilter`, `GaussianBlurFilter`, `SharpenFilter`, `UnsharpMaskFilter`, `MedianFilter`, `BilateralFilter`, and `ConvolutionFilterBase`) — clamps out-of-bounds coordinates to the nearest edge pixel (`a | a b c d | d`).
 - **`BorderMode.Reflect`** (default for `EdgeDetectionFilter` and `SobelEdgeFilter`) — reflects out-of-bounds coordinates around the edge pixel without duplicating it (`c b | a b c d | c b`).
 - **`BorderMode.Preserve`** — leaves the outer `radius = KernelSize / 2` border pixels unchanged (no-op if `Width < KernelSize` or `Height < KernelSize`).
 
@@ -105,6 +105,7 @@ All convolution filters and `MedianFilter` preserve alpha and accept an optional
 | `SobelEdgeFilter` | `.SobelEdge(...)` | Fixed `3x3`, `BorderMode = Reflect` | Sobel gradient magnitude `sqrt(Gx^2 + Gy^2)` on Rec. 601 luminance. |
 | `UnsharpMaskFilter` | `.UnsharpMask(...)` | `Sigma = 1.4` (`[0.1, 10.0]`), `Amount = 1.0` (`[0.0, 5.0]`), `Threshold = 0` (`[0, 255]`), `KernelSize = 11` (odd `[3, 63]`), `BorderMode = Clamp` | Fused single-pass Gaussian blur + thresholded detail boost (`orig + Amount * diff`). |
 | `MedianFilter` | `.Median(...)` | `KernelSize = 3` (odd `[3, 31]`), `BorderMode = Clamp` | 19-comparator SIMD sorting network (`3x3`); Perreault-Hebert O(1) CTMF (`5x5`–`31x31`). |
+| `BilateralFilter` | `.Bilateral(...)` | `KernelSize = 5` (odd `[3, 31]`), `SigmaSpace = 1.5`, `SigmaRange = 35.0`, `FromSigmas(...)`, `BorderMode = Clamp` | Edge-preserving Tomasi-Manduchi bilateral denoising using spatial Gaussian `w_s = exp(-(dx^2 + dy^2) / (2 * sigma_s^2))` and joint mean L1 RGB range weight `w_r = exp(-d^2 / (2 * sigma_r^2))` (`d = (|dR| + |dG| + |dB|) / 3`). |
 
 > `ConvolutionFilterBase` is also public for implementing custom `KxK` convolution kernels with configurable `BorderMode`.
 
@@ -160,6 +161,8 @@ Measured on `AMD Ryzen AI 9 HX PRO 370` (12C/24T), `96 GB DDR5-5600`, Windows 11
 | `UnsharpMask` | 10.97 µs | 359.67 µs | 1.84 ms | 542 | 6.86 ms | 146 |
 | `Median3x3` | 8.16 µs | 100.75 µs | 304.05 µs | 3,289 | 1.05 ms | 952 |
 | `Median7x7` | 128.52 µs | 3.29 ms | 16.01 ms | 62.4 | 57.86 ms | 17.3 |
+| `Bilateral5x5` | 35.01 µs | 504.83 µs | 2.61 ms | 383 | 9.95 ms | 100 |
+| `Bilateral7x7` | 64.60 µs | 858.47 µs | 4.81 ms | 208 | 18.62 ms | 53.7 |
 | `Fisheye` | 16.23 µs | 256.53 µs | 959.62 µs | 1,042 | 4.01 ms | 249 |
 | `FlipHorizontal` | 179.70 ns | 11.78 µs | 41.71 µs | 23,974 | 855.79 µs | 1,169 |
 | `FlipVertical` | 127.80 ns | 12.60 µs | 40.54 µs | 24,665 | 861.15 µs | 1,161 |

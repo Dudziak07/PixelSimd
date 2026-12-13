@@ -5,6 +5,12 @@ All notable changes to **PixelSimd** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **Edge-preserving bilateral filter (`BilateralFilter`)** in `PixelSimd.Filters` (Tomasi & Manduchi, 1998) with fluent `ImageBuffer.Bilateral(...)` extension, `BilateralFilter.FromSigmas(...)` factory ($k = \operatorname{clamp}(2\lceil 2\sigma_s \rceil + 1, 3, 31)$), strict parameter validation, `BorderMode` support (`Clamp` default), alpha preservation, and safe `ArrayPool<byte>.Shared` planar ring-buffer execution with in-register `Avx512F` / `Avx2` base-2 exponential SIMD paths and 766-entry LUT scalar fallback.
+- **Tests, benchmarks & documentation**: added `BilateralFilterTests` and `BorderModeTests` coverage, `Bilateral5x5` / `Bilateral7x7` BenchmarkDotNet methods across all 6 suites (`1,406` benchmarks total), and updated `README.md`, `docs/BENCHMARKS.md`, and `docs/MATHEMATICS.md`.
+
 ## [0.3.0] - 2026-12-08
 
 ### Added
